@@ -1,0 +1,3699 @@
+        1   USING Progress.Lang.*.
+        2   USING ibs.th.skt.Commands.*.
+        3   USING ibs.th.skt.ControlledClients.marking.sts.cash.
+        4   USING ibs.th.skt.Adapters.LogWrite.
+        5   USING ibs.th.gbl.propmap.
+        6   USING ibs.th.gbl.sys.objsrv.
+        7   USING ibs.th.gbl.sys.objth.
+        8   block-level on error undo, throw.
+        9   CLASS ibs.th.skt.ControlledClients.marking INHERITS ICommandProc:
+       10     DEFINE OVERRIDE PUBLIC PROPERTY vss-revision    AS CHARACTER NO-UNDO INIT "$Revision:$":U GET .
+       11     DEFINE OVERRIDE PUBLIC PROPERTY vss-author      AS CHARACTER NO-UNDO INIT "$Author:$":U GET.
+       12     DEFINE OVERRIDE PUBLIC PROPERTY vss-date        AS CHARACTER NO-UNDO INIT "$Date:$":U GET.
+       13     DEFINE OVERRIDE PUBLIC PROPERTY vss-workfile    AS CHARACTER NO-UNDO INIT "$Workfile:$":U GET.
+       14     DEFINE OVERRIDE PUBLIC PROPERTY vss-archive     AS CHARACTER NO-UNDO INIT "$Archive:$":U GET.
+       15     DEFINE OVERRIDE PUBLIC PROPERTY vss-description AS CHARACTER NO-UNDO INIT "Обработчик запросов по маркам с кассы" GET.
+       16         DEFINE PRIVATE VARIABLE cashSts    AS CLASS cash     NO-UNDO.
+       17     DEFINE PRIVATE VARIABLE answerFlag AS LOGICAL        NO-UNDO INIT FALSE.
+       18     DEFINE PRIVATE VARIABLE thMarkSts  AS CLASS ibs.th.str.marking.sts.mark NO-UNDO.
+       19     DEFINE PRIVATE VARIABLE EDOParSec AS CLASS ibs.th.gbl.env.prmtrs.edo .
+       20     DEFINE VARIABLE mAsyncHelper AS CLASS ibs.th.file.AsyncHelperth  NO-UNDO.
+       21     DEFINE PRIVATE VARIABLE cash      AS CHARACTER NO-UNDO.
+       22     DEFINE PRIVATE VARIABLE shift_id  AS CHARACTER NO-UNDO.
+       23     DEFINE PRIVATE VARIABLE chk_id    AS CHARACTER NO-UNDO.
+       24     DEFINE PRIVATE VARIABLE cntx_id   AS CHARACTER NO-UNDO.
+       25     DEFINE PRIVATE VARIABLE mark      AS CHARACTER NO-UNDO.
+       26     DEFINE PRIVATE VARIABLE action    AS CHARACTER NO-UNDO.
+       27     DEFINE PRIVATE VARIABLE shift_tbeg AS DATE NO-UNDO.
+       28     DEFINE PRIVATE VARIABLE shift_num  AS INTEGER NO-UNDO.
+       29     DEFINE PRIVATE VARIABLE statusPOS  AS INTEGER NO-UNDO.
+       30     DEFINE PRIVATE VARIABLE isCheckedOffline  AS LOGICAL NO-UNDO.
+       31     DEFINE PRIVATE VARIABLE mMarkOrig     AS CHARACTER NO-UNDO.
+       32     DEFINE PRIVATE VARIABLE mCheckSts     AS INTEGER   NO-UNDO.
+       33     DEFINE PRIVATE VARIABLE mCheckStsOff  AS INTEGER   NO-UNDO.
+       34     DEFINE PRIVATE VARIABLE mCheckStsSave AS INTEGER   NO-UNDO.
+       35     DEFINE PRIVATE VARIABLE mReqId        AS CHARACTER NO-UNDO.
+       36     DEFINE PRIVATE VARIABLE mReqTimestamp AS CHARACTER NO-UNDO.
+       37     DEFINE PRIVATE VARIABLE mInst         AS CHARACTER NO-UNDO.
+       38     DEFINE PRIVATE VARIABLE mVersion      AS CHARACTER NO-UNDO.
+       39     DEFINE PRIVATE VARIABLE mCheckGisMT   AS INTEGER NO-UNDO.
+       40     DEFINE PRIVATE VARIABLE mSaveOnlineResult AS LOGICAL NO-UNDO.
+       41     DEF STREAM out_s.
+       42     DEF STREAM out_data.
+       43     DEFINE TEMP-TABLE ttmark-body NO-UNDO
+       44        XML-NODE-NAME "body"
+       45        FIELD code            AS INT
+       46        FIELD error-1         AS CHAR XML-NODE-NAME "error"
+       47        FIELD requestid       AS CHAR
+       48        FIELD status-1        AS CHAR XML-NODE-NAME "status"
+       49        FIELD reqid           AS CHAR
+       50        FIELD reqtimestamp    AS INT64
+       51        FIELD timestamp       AS CHAR
+       52        .
+       53     DEFINE TEMP-TABLE ttmark-check NO-UNDO
+       54        XML-NODE-NAME "codes"
+       55        FIELD cis             AS CHAR
+       56        FIELD printView       AS CHAR
+       57        FIELD gtin            AS CHAR
+       58        FIELD verified        AS LOGICAL
+       59        FIELD found           AS LOGICAL
+       60        FIELD realizable      AS LOGICAL
+       61        FIELD utilised        AS LOGICAL
+       62        FIELD isBlocked       AS LOGICAL
+       63        FIELD productionDate  AS CHAR
+       64        FIELD isOwner         AS LOGICAL
+       65        FIELD errorCode       AS INT
+       66        FIELD isTracking      AS LOGICAL
+       67        FIELD sold            AS LOGICAL
+       68        FIELD packageType     AS CHAR
+       69        FIELD producerInn     AS CHAR
+       70        FIELD grayZone        AS LOGICAL
+       71        FIELD mrp             AS INT
+       72        FIELD expireDate      AS DATETIME-TZ
+       73        .
+       74     DEFINE TEMP-TABLE tt-file-name NO-UNDO
+       75        FIELD tmpFileName AS CHAR
+       76        FIELD ofline AS LOG INIT NO
+       77        INDEX tmpFileName tmpFileName
+       78        INDEX ofline ofline.
+       79     DEFINE TEMP-TABLE ttlocal-mark  no-undo serialize-name  "results"
+       80      FIELD reqId        AS CHAR
+       81      FIELD reqTimestamp AS INT64
+       82      FIELD inst         AS CHAR
+       83      FIELD version      AS CHAR
+       84      FIELD description  AS CHAR
+       85      FIELD code         AS INT64
+       86      FIELD errorCode    AS INT64
+       87      FIELD reason       AS CHAR
+       88      .
+       89     DEFINE TEMP-TABLE ttlocal-mark-code  no-undo serialize-name  "codes"
+       90      FIELD code-reqid   AS RECID
+       91      FIELD isBlocked    AS LOG INIT NO
+       92      FIELD sold         AS LOG INIT NO
+       93      FIELD gtin         AS CHAR
+       94      FIELD cis          AS CHAR
+       95      FIELD mrp          AS CHAR
+       96      INDEX reqidpar code-reqid
+       97      .
+       98     DEFINE DATASET gismt-mark-body  XML-NODE-NAME "bodys" FOR ttmark-body.
+       99     DEFINE DATASET gismt-mark-codes XML-NODE-NAME "body"  FOR ttmark-check.
+      100     DEFINE DATASET gismt-local-mark SERIALIZE-HIDDEN  for ttlocal-mark, ttlocal-mark-code
+      101        PARENT-ID-RELATION FOR ttlocal-mark, ttlocal-mark-code PARENT-ID-FIELD code-reqid .
+      102     DEFINE PUBLIC PROPERTY SomeStr AS LONGCHAR NO-UNDO
+      103       GET.
+      104       SET.
+      105   def var vss-include-info0 as character format "x(65)" no-undo initial "@(#)$Workfile: gtin.i $ $Revision: 183a8c35eb5d, 3587, rls $".
+      106   define variable vss-include-info1 as character format "X(65)" no-undo
+      107   initial "@(#)$Workfile$ $Revision$".
+      108   method private void xmlchar-test (input  p-in-string          as character,
+      109                                     output p-out-string-enc     as character,
+      110                                     output p-out-string-dec    as character):
+      111   do
+      112   on error undo, return error
+      113   :
+      114          xmlchar-encode
+      115       (
+      116             input p-in-string
+      117           , output p-out-string-enc
+      118       ).
+      119          xmlchar-decode
+      120       (
+      121             input p-out-string-enc
+      122           , output p-out-string-dec
+      123       ).
+      124   end.
+      125   end .
+      126   method private void xmlchar-encode (input  p-in-string          as character,
+      127                                     output p-out-string         as character):
+      128       define variable v-position      as integer      no-undo.
+      129       define variable v-current-char  as character    no-undo.
+      130   do
+      131   on error undo, return error
+      132   :
+      133       assign
+      134           p-out-string = "":U
+      135       .
+      136       case p-in-string
+      137       :
+      138           when ?
+      139           then do:
+      140               assign
+      141                   p-out-string = "?":U
+      142               .
+      143           end.
+      144           when "?":U
+      145           then do:
+      146               assign
+      147                   p-out-string = "&#63;":U
+      148               .
+      149           end.
+      150           otherwise do:
+      151               do v-position = 1 to length( p-in-string )
+      152               :
+      153                   assign
+      154                       v-current-char = substring( p-in-string, v-position, 1 )
+      155                   .
+      156                   case v-current-char
+      157                   :
+      158                       when "&":U
+      159                       then do:
+      160                           assign
+      161                               p-out-string = p-out-string + "&amp;":U
+      162                           .
+      163                       end.
+      164                       when ">":U
+      165                       then do:
+      166                           assign
+      167                               p-out-string = p-out-string + "&gt;":U
+      168                           .
+      169                       end.
+      170                       when "<":U
+      171                       then do:
+      172                           assign
+      173                               p-out-string = p-out-string + "&lt;":U
+      174                           .
+      175                       end.
+      176                       when "'":U
+      177                       then do:
+      178                           assign
+      179                               p-out-string = p-out-string + "&apos;":U
+      180                           .
+      181                       end.
+      182                       when '"':U
+      183                       then do:
+      184                           assign
+      185                               p-out-string = p-out-string + "&quot;":U
+      186                           .
+      187                       end.
+      188                       when chr(1)
+      189                       then do:
+      190                           assign
+      191                               p-out-string = p-out-string + "":U
+      192                           .
+      193                       end.
+      194                       when chr(2)
+      195                       then do:
+      196                           assign
+      197                               p-out-string = p-out-string + "":U
+      198                           .
+      199                       end.
+      200                       when chr(3)
+      201                       then do:
+      202                           assign
+      203                               p-out-string = p-out-string + "":U
+      204                           .
+      205                       end.
+      206                       when chr(4)
+      207                       then do:
+      208                           assign
+      209                               p-out-string = p-out-string + "":U
+      210                           .
+      211                       end.
+      212                       when chr(5)
+      213                       then do:
+      214                           assign
+      215                               p-out-string = p-out-string + "":U
+      216                           .
+      217                       end.
+      218                       when chr(6)
+      219                       then do:
+      220                           assign
+      221                               p-out-string = p-out-string + "":U
+      222                           .
+      223                       end.
+      224                       when chr(7)
+      225                       then do:
+      226                           assign
+      227                               p-out-string = p-out-string + "":U
+      228                           .
+      229                       end.
+      230                       when chr(8)
+      231                       then do:
+      232                           assign
+      233                               p-out-string = p-out-string + "":U
+      234                           .
+      235                       end.
+      236                       when chr(9)
+      237                       then do:
+      238                           assign
+      239                               p-out-string = p-out-string + "":U
+      240                           .
+      241                       end.
+      242                       when chr(29)
+      243                       then do:
+      244                           assign
+      245                               p-out-string = p-out-string + "":U
+      246                           .
+      247                       end.
+      248                       when chr(10)
+      249                       then do:
+      250                           assign
+      251                               p-out-string = p-out-string + "&#10;":U
+      252                           .
+      253                       end.
+      254                       when chr(13)
+      255                       then do:
+      256                           assign
+      257                               p-out-string = p-out-string + "&#13;":U
+      258                           .
+      259                       end.
+      260                       otherwise do:
+      261                           assign
+      262                               p-out-string = p-out-string + v-current-char
+      263                           .
+      264                       end.
+      265                   end case.
+      266               end.
+      267           end.
+      268       end case.
+      269   end.
+      270   end .
+      271   method private character  xmlchar-encode-1c (input  p-in-string          as character):
+      272   define variable p-out-string as character no-undo.
+      273       define variable v-position      as integer      no-undo.
+      274       define variable v-current-char  as character    no-undo.
+      275   do
+      276   on error undo, return error
+      277   :
+      278       assign
+      279           p-out-string = "":U
+      280       .
+      281       case p-in-string
+      282       :
+      283           when ?
+      284           then do:
+      285               assign
+      286                   p-out-string = "?":U
+      287               .
+      288           end.
+      289           otherwise do:
+      290               do v-position = 1 to length( p-in-string )
+      291               :
+      292                   assign
+      293                       v-current-char = substring( p-in-string, v-position, 1 )
+      294                   .
+      295                   case v-current-char
+      296                   :
+      297                       when chr(1)
+      298                       then do:
+      299                           assign
+      300                               p-out-string = p-out-string + " ":U
+      301                           .
+      302                       end.
+      303                       when chr(2)
+      304                       then do:
+      305                           assign
+      306                               p-out-string = p-out-string + " ":U
+      307                           .
+      308                       end.
+      309                       when chr(3)
+      310                       then do:
+      311                           assign
+      312                               p-out-string = p-out-string + " ":U
+      313                           .
+      314                       end.
+      315                       when chr(4)
+      316                       then do:
+      317                           assign
+      318                               p-out-string = p-out-string + " ":U
+      319                           .
+      320                       end.
+      321                       when chr(5)
+      322                       then do:
+      323                           assign
+      324                               p-out-string = p-out-string + " ":U
+      325                           .
+      326                       end.
+      327                       when chr(6)
+      328                       then do:
+      329                           assign
+      330                               p-out-string = p-out-string + " ":U
+      331                           .
+      332                       end.
+      333                       when chr(7)
+      334                       then do:
+      335                           assign
+      336                               p-out-string = p-out-string + " ":U
+      337                           .
+      338                       end.
+      339                       when chr(8)
+      340                       then do:
+      341                           assign
+      342                               p-out-string = p-out-string + " ":U
+      343                           .
+      344                       end.
+      345                       when chr(9)
+      346                       then do:
+      347                           assign
+      348                               p-out-string = p-out-string + " ":U
+      349                           .
+      350                       end.
+      351                       when chr(29)
+      352                       then do:
+      353                           assign
+      354                               p-out-string = p-out-string + " ":U
+      355                           .
+      356                       end.
+      357                       when chr(10)
+      358                       then do:
+      359                           assign
+      360                               p-out-string = p-out-string + " ":U
+      361                           .
+      362                       end.
+      363                       when chr(13)
+      364                       then do:
+      365                           assign
+      366                               p-out-string = p-out-string + " ":U
+      367                           .
+      368                       end.
+      369                       otherwise do:
+      370                           assign
+      371                               p-out-string = p-out-string + v-current-char
+      372                           .
+      373                       end.
+      374                   end case.
+      375               end.
+      376           end.
+      377       end case.
+      378   end.
+      379   return p-out-string.
+      380   end .
+      381   method private void xmlchar-decode (input  p-in-string          as character,
+      382                                     output p-out-string         as character):
+      383       define variable v-position      as integer      no-undo.
+      384       define variable v-last-position as integer      no-undo.
+      385       define variable v-temp-integer  as integer      no-undo.
+      386       define variable v-current-char  as character    no-undo.
+      387       define variable v-next-char     as character    no-undo.
+      388       define variable v-success       as logical      no-undo.
+      389   do
+      390   on error undo, return error
+      391   :
+      392       assign
+      393           p-out-string = "":U
+      394           v-position   = 0
+      395       .
+      396       replace-cycle:
+      397       do while yes
+      398       on error undo, return error
+      399       :
+      400           assign
+      401               v-last-position = index( p-in-string, "&":U, v-position + 1 )
+      402           .
+      403           if v-last-position <= v-position
+      404           then do:
+      405               if v-position = 0
+      406               then do:
+      407                   assign
+      408                       p-out-string = p-in-string
+      409                   .
+      410               end.
+      411               else do:
+      412                   assign
+      413                       p-out-string = p-out-string + substring( p-in-string, v-position + 1 )
+      414                   .
+      415               end.
+      416               leave replace-cycle.
+      417           end.
+      418           else do:
+      419               assign
+      420                   p-out-string    = p-out-string + substring( p-in-string, v-position + 1, v-last-position - v-position - 1 )
+      421                   v-position      = v-last-position
+      422                   v-current-char  = substring( p-in-string, v-position + 1, 1 )
+      423               .
+      424               if v-current-char = "#":U
+      425               then do:
+      426                   assign
+      427                       v-last-position = index( p-in-string, ";":U, v-position + 2 )
+      428                   .
+      429                   if v-last-position > 0
+      430                   then do:
+      431                       xmlchar-read-integer
+      432                        (
+      433                             input substring( p-in-string, v-position + 2, v-last-position - v-position - 2 )
+      434                           , output v-temp-integer
+      435                           , output v-success
+      436                       ).
+      437                       if v-success = yes
+      438                       and v-temp-integer >= 1
+      439                       and v-temp-integer <= 255
+      440                       then do:
+      441                           assign
+      442                               p-out-string = p-out-string + chr( v-temp-integer )
+      443                               v-position   = v-last-position + 1
+      444                           .
+      445                       end.
+      446                       else do:
+      447                           assign
+      448                               p-out-string = p-out-string + "&":U
+      449                               v-position   = v-position   + 1
+      450                           .
+      451                       end.
+      452                   end.
+      453                   else do:
+      454                       assign
+      455                           p-out-string = p-out-string + "&":U
+      456                           v-position   = v-position   + 1
+      457                       .
+      458                   end.
+      459               end.
+      460               else do:
+      461                   case substring( p-in-string, v-position + 1, 3 )
+      462                   :
+      463                       when "lt;":U
+      464                       then do:
+      465                           assign
+      466                               p-out-string = p-out-string + "<":U
+      467                               v-position   = v-position   + 3
+      468                           .
+      469                       end.
+      470                       when "gt;":U
+      471                       then do:
+      472                           assign
+      473                               p-out-string = p-out-string + ">":U
+      474                               v-position   = v-position   + 3
+      475                           .
+      476                       end.
+      477                       otherwise do:
+      478                           if substring( p-in-string, v-position + 1, 4 ) = "amp;":U
+      479                           then do:
+      480                               assign
+      481                                   p-out-string = p-out-string + "&":U
+      482                                   v-position   = v-position   + 4
+      483                               .
+      484                           end.
+      485                           else do:
+      486                               case substring( p-in-string, v-position + 1, 5 )
+      487                               :
+      488                                   when "quot;":U
+      489                                   then do:
+      490                                       assign
+      491                                           p-out-string = p-out-string + '"':U
+      492                                           v-position   = v-position   + 5
+      493                                       .
+      494                                   end.
+      495                                   when "apos;":U
+      496                                   then do:
+      497                                       assign
+      498                                           p-out-string = p-out-string + "'":U
+      499                                           v-position   = v-position   + 5
+      500                                       .
+      501                                   end.
+      502                                   otherwise do:
+      503                                       assign
+      504                                           p-out-string = p-out-string + "&":U
+      505                                       .
+      506                                   end.
+      507                               end case.
+      508                           end.
+      509                       end.
+      510                   end case.
+      511               end.
+      512           end.
+      513       end.
+      514   end.
+      515   end .
+      516   method private void xmlchar-read-integer (input  p-input-string       as character,
+      517                                             output p-output-integer     as integer,
+      518                                             output p-success            as logical):
+      519   do
+      520   on error undo, return error
+      521   :
+      522       assign
+      523           p-output-integer = integer( p-input-string )
+      524       no-error.
+      525       if error-status :error
+      526       then do:
+      527           assign
+      528               p-success           = no
+      529               p-output-integer    = 0
+      530           .
+      531       end.
+      532       else do:
+      533           assign
+      534               p-success           = yes
+      535           .
+      536       end.
+      537   end.
+      538   end.
+      539   method private void getAttrLib ():
+      540      define variable g#attr-lib  as handle no-undo .
+      541      run gbl/getgattrlib.p (output g#attr-lib).
+      542   end.
+      543   define variable mMRCCode  as logical    no-undo.
+      544   define variable mTypeMark as character  no-undo.
+      545   method private logical IS-NeedMark
+      546   ( input ib-code as integer  ,
+      547     input ib-str as character ):
+      548      define buffer buf_prod-bc-attr for ub.prod-bc-attr.
+      549      find first buf_prod-bc-attr where buf_prod-bc-attr.b-code eq ib-code
+      550                                    and buf_prod-bc-attr.b-str  eq ib-str
+      551                                    and buf_prod-bc-attr.attr-code eq 'mark':U
+      552        no-lock no-error.
+      553      return if available buf_prod-bc-attr then logical(buf_prod-bc-attr.attr-value) else no .
+      554   end.
+      555   method private character repTegforDm
+      556   (iDM as char ):
+      557       define variable vTeglist as character no-undo init "01,02,11,13,17,21,8005,37".
+      558       define variable vteg as character no-undo.
+      559       define variable oDM as character no-undo.
+      560       define variable vi as integer no-undo.
+      561       oDM = iDm.
+      562       do vi = 1 to num-entries(vTeglist):
+      563          vTeg = entry(vi,vTeglist).
+      564          oDM = replace(oDM,"(" + vTeg + ")",vTeg).
+      565       end.
+      566       return oDM.
+      567   end.
+      568   method private character repSpecSimbforDm
+      569   (iDM as char ):
+      570       define variable oDM as character no-undo.
+      571       xmlchar-decode(iDM, output oDM).
+      572     return repTegforDm (oDM).
+      573   end.
+      574   method private logical CheckGtin
+      575   (iGtin as char):
+      576      define variable bar_code as character no-undo.
+      577      define variable vGtin as logical no-undo init "yes".
+      578      if length(iGtin) eq 14
+      579      then do:
+      580         bar_code = substr (iGtin, 1, length (iGtin) - 1).
+      581         run str/chk-sum.p
+      582          (input-output bar_code ) no-error .
+      583         if iGtin ne  bar_code
+      584         then
+      585            vGtin = no.
+      586      end.
+      587      else
+      588         vGtin = no.
+      589      return vgtin.
+      590   end.
+      591   method private character repSpecSimbforXlm
+      592   (iDM as char ):
+      593       iDM = replace(iDM,chr(29),"").
+      594       return iDM.
+      595   end.
+      596   method private character getGtinByDM
+      597   (IDM as char):
+      598      define variable VTXT as char no-undo.
+      599      define variable vGtin as char no-undo.
+      600      vTXt = IdM.
+      601      vGtin = IDM.
+      602      if    length(vtxt) > 14
+      603      then do:
+      604         if   vtxt begins "(01)"
+      605                or vtxt begins "(02)"
+      606         then
+      607            vGtin = substring(vtxt,5,14).
+      608         else if   (vtxt begins "01"
+      609                or vtxt begins "02" )
+      610                and (   (    substring(iDm,17,2) eq "21"
+      611                         and length(vtxt) >= 21)
+      612                     or substring(iDm,17,2) eq "37"
+      613                     or substring(iDm,17,4) eq "(37)" )
+      614         then do:
+      615            vGtin = substring(vtxt,3,14).
+      616            if not checkGtin(vGtin)
+      617            then
+      618               vGtin = substring(vtxt,1,14).
+      619         end.
+      620         else if     length(vtxt) eq 14 + 7 + 4 + 4
+      621             or length(vtxt) eq 14 + 7 + 4
+      622             or length(vtxt) eq 14 + 7
+      623         then
+      624            vGtin = substring(vtxt,1,14).
+      625      end.
+      626      if not checkGtin(vGtin)
+      627      then
+      628         vGtin = "".
+      629      return vgtin.
+      630   end.
+      631   method private integer getGdsCodeByGtin
+      632   (iGtin as char):
+      633      define buffer prod-bc  for ub.prod-bc.
+      634      define buffer bar-code for ub.bar-code.
+      635      find first prod-bc where prod-bc.b-str eq iGtin  and prod-bc.bc-on no-lock no-error.
+      636      find first bar-code where bar-code.b-code eq prod-bc.b-code no-lock no-error.
+      637      return if avail bar-code then bar-code.gds-code else ?.
+      638   end.
+      639   method private decimal getQntyCodeByGtin
+      640   (iGtin as char):
+      641      define buffer prod-bc  for ub.prod-bc.
+      642      define buffer bar-code for ub.bar-code.
+      643      find first prod-bc where prod-bc.b-str eq iGtin no-lock no-error.
+      644      find first bar-code where bar-code.b-code eq prod-bc.b-code no-lock no-error.
+      645      return if avail bar-code then bar-code.cli-base-rate else ?.
+      646   end.
+      647   method private integer getGdsCodeByDM
+      648   (iDm as char):
+      649      define variable vGtin as char no-undo.
+      650      define buffer prod-bc for ub.prod-bc.
+      651      vGtin  = getGtinByDM (IDM ).
+      652      return getGdsCodeByGtin (vGtin).
+      653   end.
+      654   method private logical ChekTypeMarkByGds
+      655   (iGds-code as integer ):
+      656      define buffer goods-attr for ub.goods-attr.
+      657      mTypeMark = "".
+      658      find first goods-attr where goods-attr.gds-code   = iGds-code
+      659                              and goods-attr.attr-code  = 'mark-type':U
+      660      no-lock no-error.
+      661      if available goods-attr
+      662      then do:
+      663         mTypeMark = goods-attr.attr-value.
+      664         return goods-attr.attr-value = objsrv:Env:Marking:Types:tabak:NameProp
+      665           .
+      666      end.
+      667      else
+      668         return no.
+      669   end.
+      670   method private logical ChekTypeMarkByDm
+      671   (iDM as char ):
+      672      return ChekTypeMarkByGds(getGdsCodeByDM(idm)).
+      673   end.
+      674   method private logical ChekTypeMarkByGtin
+      675   (iGtin as char ):
+      676      return ChekTypeMarkByGds(getGdsCodeByGtin(iGtin)).
+      677   end.
+      678   method private character  GetNextElement
+      679     (input iAllTeg        as logical
+      680     ,output oteg          as character
+      681     ,output otegval       as character
+      682     ,input-output pstr    as character
+      683      ):
+      684        define variable vlistElem   as character no-undo init "00,01,02,21,17,11,13,(01),(02),(21),(17),(11),(13)".
+      685        define variable vlistleng   as character no-undo init "27,14,14,13,06,06,06,0014,0014,0013,0006,0006,0006".
+      686        define variable vlistElemDop   as character no-undo init ",37,(37),(8005),8005,93,(93)".
+      687        define variable vlistlengDop   as character no-undo init ",08,0008,000006,0006,04,0004".
+      688        define variable vTeg as character no-undo.
+      689        define variable vLength as integer no-undo.
+      690        define variable vi as integer no-undo.
+      691        define variable vj as integer no-undo.
+      692        define buffer code for ub.code.
+      693        find first code where Code.parent eq "MarkType"
+      694                          and Code.CodeValue   eq mTypeMark
+      695                          no-lock no-error.
+      696        if     available code
+      697           and Code.misc1 ne ""
+      698           and Code.misc1 ne ?
+      699        then do:
+      700           integer (Code.misc1) no-error.
+      701           if not error-status:error
+      702           then
+      703             entry (4,vlistleng) = Code.misc1.
+      704        end.
+      705        if iAllTeg
+      706        then
+      707           assign
+      708              vlistElem     = vlistElem    + vlistElemDop
+      709              vlistleng     = vlistleng    + vlistlengDop
+      710           .
+      711        else if mMRCCode
+      712        then
+      713           assign
+      714              vlistElem     = vlistElem    + ",(8005),8005"
+      715              vlistleng     = vlistleng    + ",000006,0006"
+      716           .
+      717       block-elem:
+      718       do vi = 1 to num-entries(vlistElem):
+      719          vTeg = entry(vi,vlistElem).
+      720          if pstr begins vTeg
+      721          then do:
+      722             if    vTeg eq "21"
+      723             then
+      724                vLength = index(pstr,chr(29)) - 2 no-error.
+      725             if vLength  <= 0
+      726             then
+      727                vLength = int(entry(vi,vlistleng)).
+      728             otegval = substring (pstr,length(vteg) + 1, vLength).
+      729             oteg = replace(replace(vteg,")",""),"(","").
+      730             vTeg = vteg + otegval.
+      731             otegval = replace(otegval,chr(29),"").
+      732             oteg = replace(replace(oteg,")",""),"(","").
+      733             pstr = substring (pstr,length(vTeg)+ 1).
+      734             vTeg = replace(vTeg,chr(29),"").
+      735             leave block-elem.
+      736          end.
+      737          else
+      738             vTeg = "".
+      739       end.
+      740       return vteg.
+      741   end.
+      742   method private character  GetCodeIdent
+      743   (iDm as char):
+      744      define variable Velement   as character no-undo init "first".
+      745      define variable oCodeIdent as character no-undo.
+      746      define variable vteg as character no-undo.
+      747      define variable vtegval as character no-undo.
+      748      define variable vGtin as character no-undo.
+      749      define buffer marking for ub.marking.
+      750      for first marking no-lock where
+      751                marking.mark eq iDm
+      752            and marking.unit-ext = "LEVEL2"
+      753      :
+      754        return iDm.
+      755      end.
+      756      vGtin  = getGtinByDM (iDm ).
+      757      ChekTypeMarkByDm(idm).
+      758      if iDm begins 'tech_':U
+      759      then
+      760         oCodeIdent = iDm.
+      761      else if length(iDm) < 21
+      762      then do:
+      763         find first marking where marking.mark eq idm
+      764         no-lock no-error.
+      765         oCodeIdent = if available marking then marking.mark else  ?.
+      766      end.
+      767      else if     length(iDm) eq 29
+      768         and not iDm begins "01"
+      769         and not iDm begins "02"
+      770      then
+      771         oCodeIdent = substring(iDm,1,if mMRCCode then 25 else 21 ).
+      772      else  if     length(iDm) >= 24
+      773               and (  iDm begins "01"
+      774                   or iDm begins "02")
+      775               and  substring(iDm,17,2) ne "21"
+      776      then do:
+      777         if checkGtin(substring(iDm,1,14)) and ( (length(idm) eq 25 and substring(iDm,22,1) eq "A")
+      778                                                   or (length(idm) eq 29 and substring(iDm,22,1) eq "A"))
+      779         then
+      780            oCodeIdent = substring(iDm,1,if mMRCCode then 25 else 21).
+      781         else
+      782            oCodeIdent = iDM.
+      783      end.
+      784      else  if     (   length(iDm) eq 25
+      785                    or length(iDm) eq 21)
+      786               and (not iDm begins "01"
+      787               and  not iDm begins "02")
+      788      then
+      789         oCodeIdent = substring(iDm,1,21).
+      790      else if vGtin = substring(iDm,1,14) and checkGtin(substring(iDm,1,14)) and ( length(idm) eq 21 or (length(idm) eq 25 and substring(iDm,22,1) eq "A"))
+      791      then
+      792         oCodeIdent = substring(iDm,1,21).
+      793      else do while Velement ne "" and idm ne "":
+      794         Velement = GetNextElement(no,output vteg, output vtegval, input-output idm).
+      795         oCodeIdent = oCodeIdent + Velement.
+      796      end.
+      797      return oCodeIdent.
+      798   end.
+      799   method private character  GetTegCod
+      800   (icodeIdent as char, iTeg as char):
+      801      define variable Velement   as character no-undo init "first".
+      802      define variable oTeg as character no-undo init ?.
+      803      define variable vteg as character no-undo.
+      804      define variable vtegval as character no-undo.
+      805      if     ((length(icodeIdent) eq 21
+      806         and not icodeIdent begins "01"
+      807         and not icodeIdent begins "02")
+      808         or
+      809             ( length(icodeIdent) eq 25
+      810               and not icodeIdent begins "01"
+      811               and not icodeIdent begins "02"))
+      812      then do:
+      813         if iTeg eq "01" or iTeg eq "02"
+      814         then
+      815            oTeg = substring(icodeIdent,1,21).
+      816         else  if  iTeg eq "21"
+      817         then
+      818            oTeg = substring(icodeIdent,15,7).
+      819      end.
+      820      else do:
+      821         ChekTypeMarkByDm(icodeIdent).
+      822         block-teg:
+      823            do while Velement ne "" and icodeIdent ne "":
+      824            Velement = GetNextElement(yes,output vteg, output vtegval, input-output icodeIdent).
+      825            if    Velement begins iTeg
+      826               or Velement begins "(" + iTeg + ")"
+      827            then do:
+      828               oTeg = vtegval.
+      829               leave block-teg.
+      830            end.
+      831         end.
+      832      end.
+      833      return oTeg.
+      834   end.
+      835   method private logical isOAD
+      836   (icodeIdent as character):
+      837      return length(icodeIdent) > 18 and GetTegCod(icodeIdent,"37") ne ? and GetTegCod(icodeIdent,"02") ne ?.
+      838   end.
+      839   method private logical isMark
+      840   (icodeIdent as character):
+      841      define buffer buf_marking for ub.marking.
+      842      return can-find(first buf_marking where buf_marking.mark begins icodeIdent) or
+      843             (length(icodeIdent) > 20 and not isOAD(icodeIdent)).
+      844   end.
+      845   method private character  addBracketForCode
+      846   (icodeIdent as char):
+      847      define variable Velement   as character no-undo init "first".
+      848      define variable oTeg as character no-undo.
+      849      define variable vteg as character no-undo.
+      850      define variable vtegval as character no-undo.
+      851      define buffer marking for ub.marking.
+      852      find first marking no-lock where
+      853                 marking.mark begins icodeIdent no-error.
+      854      if    not ChekTypeMarkByDm(icodeIdent)
+      855         or length(icodeIdent) le 24
+      856         or (avail marking and marking.unit-ext = "LEVEL2")
+      857      then
+      858         oTeg = icodeIdent.
+      859      else do:
+      860         if (  icodeIdent begins "01"
+      861            or icodeIdent begins "02"
+      862            ) and CheckGtin(substring (icodeIdent,3,14))
+      863            and substring (icodeIdent,17,2) eq "21"
+      864         then do:
+      865            mMRCCode = yes.
+      866            ChekTypeMarkByDm(icodeIdent).
+      867            block-teg:
+      868            do while Velement ne "" and icodeIdent ne "":
+      869               Velement = GetNextElement(no,output vteg, output vtegval, input-output icodeIdent).
+      870               if vteg ne ""
+      871               then
+      872                  oTeg = oTeg + "(" + vteg + ")" + vtegval .
+      873            end.
+      874            mMRCCode = no.
+      875         end.
+      876         else do:
+      877            oTeg = icodeIdent.
+      878         end.
+      879      end.
+      880      return oTeg.
+      881   end.
+      882   method private integer getlevelByCodId
+      883   (iCode as char):
+      884      define variable vLength as int no-undo.
+      885      define variable vLevel  as int no-undo.
+      886      if not ChekTypeMarkByDM (icode) then return ?.
+      887      vLength = length(iCode).
+      888      if    vLength eq 18
+      889         or vLength eq 20
+      890      then
+      891         Vlevel = 4.
+      892      else if vLength eq 21
+      893      then
+      894         Vlevel = 1.
+      895      else if vLength eq 25
+      896      then do:
+      897         if  iCode begins "01"
+      898         then
+      899            Vlevel = 3.
+      900         else
+      901            Vlevel = 1.
+      902      end.
+      903      else if     vLength >= 26
+      904              and vLength <= 46
+      905      then do:
+      906         if    substring(iCode,17,2) eq "11"
+      907            or substring(iCode,17,2) eq "13"
+      908            or (    substring(iCode,17,2) eq "21"
+      909                and vLength >= 33
+      910                and substring(iCode,26,4) ne "8005")
+      911         then
+      912            Vlevel = 4.
+      913         else if    vLength eq 31
+      914                 or vLength eq 38
+      915                 or vLength eq 39
+      916                 or vLength eq 45
+      917         then
+      918            Vlevel = 1.
+      919         else if    vLength eq 35
+      920                 or vLength eq 43
+      921         then
+      922            Vlevel = 3.
+      923         else
+      924            Vlevel = ?.
+      925      end.
+      926      else
+      927         Vlevel = ?.
+      928      return Vlevel.
+      929   end.
+      930   method private character  getLevelMotpBycodid
+      931   (iDm as char):
+      932      define variable vLevel as integer no-undo.
+      933      define variable vList as character no-undo init "Unit,kin,Level1,Level2,Level3,Level4,Level5".
+      934      vLevel = getlevelByCodId(iDm).
+      935      if    vLevel eq ?
+      936         or vLevel < 1
+      937         or vLevel > 6
+      938      then
+      939         return ?.
+      940      else
+      941         return entry(vlevel,vList).
+      942   end.
+      943   method private character    getLevelUTDByLevelMotp
+      944   (iUnit as char):
+      945      define variable vLevel as integer no-undo.
+      946      define variable vListMOTP    as character no-undo init "Unit,kin,Level1,Level2,Level3,Level4,Level5".
+      947      define variable vListutd as character no-undo init "КИ,КИН,КИГУ,КИТУ".
+      948      vLevel = lookup(iUnit,vListMOTP).
+      949      if    vLevel eq ?
+      950         or vLevel < 1
+      951         or vLevel > 4
+      952      then
+      953         return ?.
+      954      else
+      955         return entry(vlevel,vListutd).
+      956   end.
+      957   method private character  getLevelMotpByDM
+      958   (iDm as char):
+      959      return getLevelMotpByCodId(GetCodeIdent(iDm)).
+      960   end.
+      961   method private character  getLevelUTDByCodId
+      962   (iDm as char):
+      963      define variable vLevel as integer no-undo.
+      964      define variable vList as character no-undo init "КИ,КИН,КИГУ,КИТУ".
+      965      vLevel = getlevelByCodId(iDm).
+      966      if    vLevel eq ?
+      967         or vLevel < 1
+      968         or vLevel > 4
+      969      then
+      970         return ?.
+      971      else
+      972         return entry(vlevel,vList).
+      973   end.
+      974   method private character  getLevelUTDByDM
+      975   (iDm as char):
+      976      return getLevelUTDByCodId(GetCodeIdent(iDm)).
+      977   end.
+      978   define variable mNotMarkQnty as logical no-undo.
+      979   method private decimal getQntyUTDByCodId
+      980   (iDM as char):
+      981      define variable vLevel as integer no-undo.
+      982      define variable vList as character no-undo init "1,5,10,500".
+      983      define variable vGtin as character no-undo.
+      984      define variable vqnty as decimal no-undo init ?.
+      985      vqnty = dec(GetTegCod(iDM,"37")) no-error.
+      986      if vqnty eq ?
+      987      then do:
+      988         if not mNotMarkQnty
+      989         then do:
+      990            define buffer marking for ub.marking.
+      991            define variable vCodident as character no-undo.
+      992            vCodident = GetCodeIdent(idm).
+      993            find first marking where marking.mark begins vCodident no-lock no-error.
+      994            if     available marking
+      995               and marking.box-qnty ne ?
+      996            then
+      997               return marking.box-qnty.
+      998         end.
+      999         vGtin = getGtinByDm(iDM).
+     1000         if ChekTypeMarkByGtin (vGtin)
+     1001         then do:
+     1002            vLevel = getlevelByCodId(iDM).
+     1003            if     vLevel >= 1
+     1004               and vLevel <= 4
+     1005            then
+     1006               vqnty = int(entry(vlevel,vList)).
+     1007         end.
+     1008         else
+     1009            vqnty = getQntyCodeByGtin(vgtin).
+     1010      end.
+     1011      return vqnty.
+     1012   end.
+     1013   method private decimal getQntyUTDByDM
+     1014   (iDm as char):
+     1015      define variable vDM as character no-undo.
+     1016      if     length (iDm) ne 25
+     1017         and length (iDm) ne 29
+     1018         and substring (iDm,length (iDm) - 6 + 1, 2 ) eq "93"
+     1019      then
+     1020         vDM = substring (iDm,1,length (iDm) - 6 ).
+     1021      else
+     1022         vDM = substring (iDm,1,length (iDm) - 4 ).
+     1023      return getQntyUTDByCodId(vDM).
+     1024   end.
+     1025   method private decimal    getMRC4
+     1026   (iMRC as char):
+     1027      define variable oMrc     as decimal no-undo init ?.
+     1028      define variable vAlphabet as character no-undo init "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!~"%&'*+-./_,:;=<>?".
+     1029      define variable vi       as integer no-undo.
+     1030      define variable vfound   as integer no-undo.
+     1031      define variable vposStart   as integer no-undo.
+     1032      do:
+     1033      OMRc = 0.
+     1034      do vi = 1 to 4:
+     1035         define variable vsimb as character no-undo.
+     1036         vsimb = substring(iMRC,vi,1).
+     1037         vposStart = if keycode("Z") < keycode(vsimb) then 27 else 1.
+     1038         vfound = index(vAlphabet,vsimb,vposStart) - 1.
+     1039         if vfound > 0
+     1040         then
+     1041            OMRc = OMRc + exp (80,(4 - vi) ) * vfound  .
+     1042         end.
+     1043         OMRc = OMRc / 100.
+     1044      end.
+     1045      return OMRc.
+     1046   end.
+     1047   method private decimal    getMRCByDM
+     1048   (iDm as char):
+     1049      define variable vMRC     as character no-undo.
+     1050      define variable oMrc     as decimal no-undo init ?.
+     1051      define variable Velement as character no-undo init "empty".
+     1052      define variable vteg as character no-undo.
+     1053      define variable vtegval as character no-undo.
+     1054      if    length(idm) eq 14 + 7 + 4 + 4
+     1055         or length(idm) eq 14 + 7 + 4
+     1056      then do:
+     1057         vMRC = substring(idm,22,4).
+     1058         omrc = getMRC4(vMRC).
+     1059      end.
+     1060      else do:
+     1061          ChekTypeMarkByDm(iDm).
+     1062          block-mrc:
+     1063          do while Velement ne "" and idm ne "":
+     1064             Velement = GetNextElement(yes,output vteg, output vtegval, input-output idm).
+     1065             if Velement begins "8005"
+     1066             then do:
+     1067                vMRC = substring(Velement,5,6).
+     1068                leave block-mrc.
+     1069             end.
+     1070             else if Velement begins "(8005)"
+     1071             then do:
+     1072                vMRC = substring(Velement,7,6).
+     1073                leave block-mrc.
+     1074             end.
+     1075          end.
+     1076          if vMRC ne ""
+     1077          then
+     1078             OMRc = dec(vmrc) / 100 no-error.
+     1079      end.
+     1080      return OMRc.
+     1081   end.
+     1082   method private date    MoveDate
+     1083   (idate as date,
+     1084    iMonth as int64):
+     1085      define variable vMonth   as int64 no-undo.
+     1086      define variable vYear    as int64 no-undo.
+     1087      define variable vDateNew as date  no-undo.
+     1088       define variable vDay     as int64 no-undo.
+     1089       vMonth = month(iDate) + iMonth.
+     1090       vYear =  year(iDate).
+     1091       if vMonth <= 0
+     1092       then assign
+     1093          vMonth = vMonth + 12
+     1094           vYear  = vYear - 1
+     1095       .
+     1096       else if vMonth > 12
+     1097       then assign
+     1098          vMonth = vMonth - 12
+     1099           vYear  = vYear + 1
+     1100       .
+     1101       vDateNew = date(vMonth,day(iDate),vYear) no-error.
+     1102       do while error-status:error eq yes:
+     1103          VDay = vDay + 1.
+     1104          vDateNew = date(vMonth,day(iDate) - vDay,vYear) no-error.
+     1105       end.
+     1106       if VDay > 0
+     1107       then
+     1108          vDateNew + 1.
+     1109       return vDateNew.
+     1110   end.
+     1111   method private logical    checkEMRC
+     1112   (input  iDm as char,
+     1113    output vOk as logical):
+     1114      define variable v-value-emrc as character no-undo.
+     1115      define variable v-type-emrc  as character no-undo.
+     1116      define variable vDateIso     as character no-undo.
+     1117      define variable vMRC         as decimal no-undo.
+     1118      define variable vqnty        as decimal no-undo.
+     1119      define variable vPrice       as decimal no-undo.
+     1120      define variable vparent      as character no-undo.
+     1121      define variable vgds-code    as integer no-undo.
+     1122      define buffer code for ub.code.
+     1123      vMRC = getMRCByDM(iDm).
+     1124      if vMRC > 0
+     1125      then do:
+     1126         vgds-code = getGdsCodeByDM(iDm).
+     1127         vqnty     = getQntyUTDByDM(iDm).
+     1128               if (valid-handle(ibs.th.gbl.gbl-hndllib:g#attr-lib) <> true) then do:     message       "Не загружена библиотека attr-lib"       view-as alert-box error .     stop . end. run gds-attr-value in ibs.th.gbl.gbl-hndllib:g#attr-lib
+     1129            (
+     1130             input   vgds-code
+     1131            ,input   'emrc-type':U
+     1132            ,output   v-value-emrc
+     1133            ,output   v-type-emrc
+     1134          ) no-error.
+     1135          if     v-value-emrc ne ""
+     1136             and v-value-emrc ne ?
+     1137          then do:
+     1138             vDateIso = iso-date(today).
+     1139             vPrice = vMRC / vqnty.
+     1140             vparent ="emc" + chr(4) + v-value-emrc.
+     1141             find last code where Code.parent      eq vparent
+     1142                              and Code.code        le vDateIso
+     1143                              and code.status_  eq 0
+     1144             no-lock no-error.
+     1145             if not available code or ( vPrice  >= dec(Code.CodeValue))
+     1146             then
+     1147                vOk = true .
+     1148             else do:
+     1149                 define variable vText      as character no-undo.
+     1150                 define variable vDate      as date no-undo.
+     1151                 define variable vDateLast  as character no-undo.
+     1152                 define variable vDateFirst as character no-undo.
+     1153                 define variable vDate3     as date no-undo.
+     1154                 vdate = date(code.misc1).
+     1155                 vDateLast = code.misc1.
+     1156                 vDate3 = MoveDate(today, - 3 ).
+     1157                 vText =  substitute ("ТОВАР ИМЕЕТ ОГРАНИЧЕННЫЙ СРОК РЕАЛИЗАЦИИ. Если товар произведен после &2, то его приемка и продажа запрещена.",
+     1158                                      string(vDate3  , "99/99/9999"),
+     1159                                      string(vDate   , "99/99/9999")
+     1160                                      ).
+     1161                 vdateIso = iso-date(vdate3).
+     1162                 find last code  where Code.parent      eq vparent
+     1163                                   and Code.code        le vDateIso
+     1164                                   and code.status_  eq 0 no-lock no-error.
+     1165                 if available code
+     1166                 then
+     1167                    vDateIso = code.code.
+     1168                 vDateFirst = vDateIso.
+     1169                 vDateLast = iso-date(vdate).
+     1170                 define variable vGood as logical no-undo.
+     1171                 define variable vDateSale as date no-undo.
+     1172                 define buffer bcode for code.
+     1173                 for last code where Code.parent   eq vparent
+     1174                                 and code.status_  eq 0
+     1175                                 and code.code     < vDateLast
+     1176                                 and code.code     >= vDateFirst
+     1177                 no-lock:
+     1178                    find first bcode where bCode.parent   eq vparent
+     1179                                       and bcode.status_  eq 0
+     1180                                       and bcode.code     > code.code no-lock no-error.
+     1181                    if available bcode
+     1182                    then do:
+     1183                       if vPrice < dec(Code.CodeValue)
+     1184                       then
+     1185                          vText = vtext + substitute ("&1Если товар произведен с &2 до &3, ТО ЕГО ПРИЕМКА И ПРОДАЖА ЗАПРЕЩЕНА",
+     1186                                                     chr(10),
+     1187                                                     string(    date( code.misc1)       ,"99/99/9999"),
+     1188                                                     string(    date(bcode.misc1)       ,"99/99/9999")
+     1189                                                     ).
+     1190                       else do:
+     1191                          vGood = yes.
+     1192                          vDateSale = MoveDate(date(bcode.misc1), 3) - 1.
+     1193                          vText = vtext + substitute ("&1Если товар произведен до &3, то продажа разрешена до &4.~Осталось &5 дней.",
+     1194                                                     chr(10),
+     1195                                                     string(    date( code.misc1)         ,"99/99/9999"),
+     1196                                                     string(    date(bcode.misc1)         ,"99/99/9999"),
+     1197                                                     string(         vDateSale            ,"99/99/9999"),
+     1198                                                     string(vDateSale - today)
+     1199                                                     ).
+     1200                       end.
+     1201                    end.
+     1202                 end.
+     1203                 if vgood
+     1204                 then do:
+     1205                    define variable choice as integer no-undo .
+     1206                    run gbl/d-askw.w (input "Уточнение"
+     1207                           ,input  vText
+     1208                           ,input "|"
+     1209                           ,input "Принять|Вернуть"
+     1210                           ,input "Принять данный товар|Вернуть товар постащику"
+     1211                           ,input 1
+     1212                           ,input 2
+     1213                           ,output choice) no-error.
+     1214                    vok = choice eq 1.
+     1215                 end.
+     1216                 else
+     1217                    vok =false.
+     1218             end.
+     1219          end.
+     1220      end.
+     1221   end.
+     1222   method private character addGs2Mark
+     1223   (iMark as char):
+     1224      define variable vDM   as character no-undo.
+     1225      define variable vIdx  as integer   no-undo.
+     1226      if index(iMark,chr(29),1) > 0
+     1227      then return iMark.
+     1228      if substring(iMark,26,4) = "8005" then
+     1229      do:
+     1230        vIdx = index(iMark,"93",26 + 4 + 5).
+     1231        if vIdx > 1 then do:
+     1232          vDM = substitute("&1&4&2&4&3",
+     1233                           substring(iMark,1,25),
+     1234                           substring(iMark,26,vIdx - 25 - 1),
+     1235                           substring(iMark,vIdx),
+     1236                           chr(29)) no-error.
+     1237          vIdx = index(vDm,"240",vIdx + 4).
+     1238          if vIdx > 0 then
+     1239          do:
+     1240            vDM = substitute("&1&3&2",
+     1241                             substring(vDm,1,vIdx - 1),
+     1242                             substring(vDm,vIdx),
+     1243                             chr(29)) no-error.
+     1244          end.
+     1245        end.
+     1246        else
+     1247          vDM = substitute("&1&3&2",
+     1248                           substring(iMark,1,25),
+     1249                           substring(iMark,26),
+     1250                           chr(29)) no-error.
+     1251      end.
+     1252      else if substring(iMark,32,2) = "91" then
+     1253      do:
+     1254        vIdx = index(iMark,"92",32).
+     1255        if vIdx > 1 then
+     1256          vDM = substitute("&1&4&2&4&3",
+     1257                           substring(iMark,1,31),
+     1258                           substring(iMark,32,vIdx - 31 - 1),
+     1259                           substring(iMark,vIdx),
+     1260                           chr(29)) no-error.
+     1261        else
+     1262          vDM = substitute("&1&3&2",
+     1263                           substring(iMark,1,31),
+     1264                           substring(iMark,32),
+     1265                           chr(29)) no-error.
+     1266      end.
+     1267      else if substring(iMark,39,2) = "91" then
+     1268      do:
+     1269        vIdx = index(iMark,"92",38).
+     1270        if vIdx > 1 then
+     1271          vDM = substitute("&1&4&2&4&3",
+     1272                           substring(iMark,1,38),
+     1273                           substring(iMark,39,vIdx - 38 - 1),
+     1274                           substring(iMark,vIdx),
+     1275                           chr(29)) no-error.
+     1276        else
+     1277          vDM = substitute("&1&3&2",
+     1278                           substring(iMark,1,38),
+     1279                           substring(iMark,39),
+     1280                           chr(29)) no-error.
+     1281      end.
+     1282      else if substring(iMark,25,2) = "93" then
+     1283      do:
+     1284        vIdx = index(iMark,"92",25).
+     1285        if vIdx > 1 then
+     1286          vDM = substitute("&1&4&2&4&3",
+     1287                           substring(iMark,1,24),
+     1288                           substring(iMark,25,vIdx - 24 - 1),
+     1289                           substring(iMark,vIdx),
+     1290                           chr(29)) no-error.
+     1291        else
+     1292          vIdx = index(iMark,"3103",25).
+     1293          if vIdx > 0 then
+     1294          vDM = substitute("&1&4&2&4&3",
+     1295                           substring(iMark,1,24),
+     1296                           substring(iMark,25,vIdx - 24 - 1),
+     1297                           substring(iMark,vIdx),
+     1298                           chr(29)) no-error.
+     1299          else
+     1300            vDM = substitute("&1&3&2",
+     1301                             substring(iMark,1,24),
+     1302                             substring(iMark,25),
+     1303                             chr(29)) no-error.
+     1304      end.
+     1305      else if substring(iMark,32,2) = "93" then
+     1306      do:
+     1307        vDM = substitute("&1&3&2",
+     1308              substring(iMark,1,31),
+     1309              substring(iMark,32),
+     1310              chr(29)) no-error.
+     1311      end.
+     1312      return if vDM <> "" then vDm else iMark.
+     1313   end.
+     1314   method public character objExists
+     1315   (input  ifolder as character,
+     1316    input  iType   as character  ):
+     1317       define variable vFileType as character no-undo init "D,F".
+     1318       define variable vi        as integer no-undo.
+     1319       define variable vtype as character no-undo.
+     1320       if iType ne ?
+     1321       then
+     1322          vFileType = iType.
+     1323       do vi = 1 to num-entries(vFileType):
+     1324          file-information:file-name = ".\" + right-trim(replace(ifolder,"/","\"),"\").
+     1325          vtype = file-information:file-type.
+     1326          if entry(num-entries(file-information:file-name, "\"), file-information:file-name, "\")
+     1327             = entry(num-entries(file-information:full-pathname, "\"), file-information:full-pathname ,"\") and
+     1328             index(vtype , entry(vi,vFileType )) > 0
+     1329          then return file-information:full-pathname .
+     1330          file-information:file-name = right-trim(replace(ifolder,"/","\"),"\").
+     1331          vtype = file-information:file-type.
+     1332          if file-information:file-name <> "" and
+     1333             entry(num-entries(file-information:file-name, "\"), file-information:file-name, "\")
+     1334             = entry(num-entries(file-information:full-pathname, "\"), file-information:full-pathname ,"\") and
+     1335             index( vtype, entry(vi,vFileType )) > 0
+     1336          then return file-information:full-pathname .
+     1337       end.
+     1338       return ? .
+     1339   end.
+     1340   method public character SearchFile
+     1341   (input  ifile as character):
+     1342      return objExists(ifile,?).
+     1343   end.
+     1344   method public character SearchPFile
+     1345   (input inFile as char):
+     1346        define variable oFile       as character no-undo.
+     1347        define variable vFileSearch as character no-undo.
+     1348        define variable vNumEntry   as integer no-undo.
+     1349        if inFile = "" then return ?.
+     1350        vNumEntry = num-entries(inFile,".").
+     1351        vFileSearch = inFile.
+     1352        if    vNumEntry > 0
+     1353           and (   entry(vNumEntry,inFile,".") eq "p"
+     1354                or entry(vNumEntry,inFile,".") eq "w")
+     1355        then do:
+     1356           entry(vNumEntry,vFileSearch, ".") = "r".
+     1357           oFile = search(vFileSearch ).
+     1358           if oFile eq ?
+     1359           then
+     1360              oFile = search(inFile).
+     1361        end.
+     1362        else
+     1363           oFile = search(vFileSearch).
+     1364        return oFile.
+     1365     end.
+     1366    define variable gismt-AdressPort   as character no-undo.
+     1367    define variable gismt-DopParam     as character no-undo.
+     1368    define variable gismt-GisAdress    as character no-undo.
+     1369    define variable gismt-ProxyLogin   as character no-undo.
+     1370    define variable gismt-ProxyPswd    as character no-undo.
+     1371    define variable gismt-MaxTime      as integer   no-undo.
+     1372    define variable gismt-RegKey       as character no-undo.
+     1373    define variable gismt-TimeFalStart as integer   no-undo.
+     1374    define variable gismt-WaitTime     as decimal   no-undo.
+     1375    define variable gismt-WaitTimePlus as decimal   no-undo.
+     1376    define variable gismt-CrashSituat  as logical   no-undo.
+     1377    define variable gismt-BanDate      as integer   no-undo.
+     1378    define variable gismt-cdnTurnOn    as logical   no-undo.
+     1379    define variable gismt-cdnAdress    as character no-undo.
+     1380    define variable gismt-cdnRepeat    as logical   no-undo.
+     1381    define variable gismt-cdnChange    as logical   no-undo.
+     1382    define variable gismt-cdnTimeUpd   as integer   no-undo.
+     1383    define variable gismt-UpdateRequest as logical   no-undo.
+     1384    define variable gismt-OflineAdress  as character no-undo.
+     1385    define variable gismt-OflineAutoriz as character no-undo.
+     1386    define variable gismt-OflineLogin   as character no-undo.
+     1387    define variable gismt-OflinePswd    as character no-undo.
+     1388    define variable gismt-OflineDate    as date      no-undo.
+     1389   method public character ConvBase64
+     1390   (input iString as char):
+     1391     define variable vSize       as integer   no-undo.
+     1392     define variable vDataDc1    as memptr    no-undo.
+     1393     define variable vDataDc2    as memptr    no-undo.
+     1394     define variable vEnCode     as character no-undo.
+     1395     define variable vBase64Str  as character no-undo.
+     1396     do
+     1397     on error undo, return error return-value
+     1398     :
+     1399       if iString = ?
+     1400       then return "".
+     1401       vSize  = length(iString).
+     1402       SET-SIZE(vDataDc1 ) = vSize + 1.
+     1403       SET-SIZE(vDataDc2 ) = vSize.
+     1404       put-string(vDataDc1, 1, vSize) = iString.
+     1405       copy-lob from vDataDc1 starting at 1 for vSize to vDataDc2 no-convert.
+     1406       vEnCode =  base64-encode (vDataDc2).
+     1407       vBase64Str = substring(vEnCode,1).
+     1408       SET-SIZE(vDataDc1)  = 0 no-error.
+     1409       SET-SIZE(vDataDc2)  = 0 no-error.
+     1410     end.
+     1411     return vBase64Str.
+     1412   end.
+     1413   method public character get-thbj-attr-prop
+     1414   (input p-obj-type as char,
+     1415    input p-obj-code as int,
+     1416    input p-upper-prop-code as char,
+     1417    input p-prop-code as char
+     1418    ):
+     1419       define buffer buf_thbj-attr for ub.thbj-attr.
+     1420       define variable v-reg-code as integer no-undo.
+     1421       find first buf_thbj-attr no-lock where
+     1422                  buf_thbj-attr.obj-type = p-obj-type
+     1423              and buf_thbj-attr.obj-code = p-obj-code
+     1424              and buf_thbj-attr.upper-prop-code = p-upper-prop-code
+     1425              and buf_thbj-attr.prop-code = p-prop-code
+     1426       no-error.
+     1427       if not available buf_thbj-attr and p-obj-type = 'БД':U then
+     1428       do:
+     1429   define variable vss-include-info2 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+     1430   run regcode in ibs.th.gbl.gbl-hndllib:g#library
+     1431     (input  p-obj-type
+     1432     ,input  p-obj-code
+     1433     ,output v-reg-code
+     1434     )  .
+     1435          if v-reg-code <> ? and v-reg-code <> 0 then do:
+     1436              find first buf_thbj-attr no-lock where
+     1437                         buf_thbj-attr.obj-type = 'регион':U
+     1438                     and buf_thbj-attr.obj-code = v-reg-code
+     1439                     and buf_thbj-attr.upper-prop-code = p-upper-prop-code
+     1440                     and buf_thbj-attr.prop-code = p-prop-code
+     1441              no-error.
+     1442          end.
+     1443       end.
+     1444       if not available buf_thbj-attr and p-obj-type <> ""
+     1445       then do:
+     1446          find first buf_thbj-attr no-lock where
+     1447                     buf_thbj-attr.obj-type = ""
+     1448                 and buf_thbj-attr.obj-code = 0
+     1449                 and buf_thbj-attr.upper-prop-code = p-upper-prop-code
+     1450                 and buf_thbj-attr.prop-code = p-prop-code
+     1451          no-error.
+     1452       end.
+     1453       if avail buf_thbj-attr then do:
+     1454           case buf_thbj-attr.prop-value-type:
+     1455               when "character"
+     1456                  then return buf_thbj-attr.property-value-character.
+     1457               when "integer"
+     1458                  then return string(buf_thbj-attr.property-value-integer).
+     1459               when "decimal"
+     1460                  then return string(buf_thbj-attr.property-value-decimal).
+     1461               when "logical"
+     1462                  then return string(buf_thbj-attr.property-value-logical).
+     1463           end case.
+     1464       end.
+     1465       return "".
+     1466   end.
+     1467   method public character get-gismt-prop
+     1468   (input p-obj-type as char,
+     1469    input p-obj-code as int):
+     1470       define buffer buf_code for ub.code.
+     1471       define buffer buf_thbj-attr for ub.thbj-attr.
+     1472       assign
+     1473          gismt-AdressPort = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'adressPort':U)
+     1474          gismt-DopParam   = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'dopParam':U)
+     1475          gismt-GisAdress  = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'gisAdress':U)
+     1476          gismt-ProxyLogin = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'proxyLogin':U)
+     1477          gismt-ProxyPswd  = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'proxyPswd':U)
+     1478          gismt-MaxTime    = integer(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'maxTime':U))
+     1479          gismt-RegKey     = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'regKey':U)
+     1480          gismt-TimeFalStart = integer(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'timeFalStart':U))
+     1481          gismt-WaitTime    = decimal(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'waitTime':U))
+     1482          gismt-CrashSituat = logical(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'crashSituat':U))
+     1483          gismt-BanDate     = integer(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'banDate':U))
+     1484          gismt-cdnTurnOn   = logical(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'cdnTurnOn':U))
+     1485          gismt-cdnAdress   = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'cdnAdress':U)
+     1486          gismt-cdnRepeat   = logical(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'cdnRepeat':U))
+     1487          gismt-cdnChange   = logical(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'cdnChange':U))
+     1488          gismt-cdnTimeUpd  = integer(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'cdnTimeUpdate':U))
+     1489          gismt-UpdateRequest = logical(get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'UpdateRequest':U))
+     1490          gismt-OflineAdress  = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'OflineAdress':U)
+     1491          gismt-OflineLogin   = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'OflineLogin':U)
+     1492          gismt-OflinePswd    = get-thbj-attr-prop(p-obj-type,p-obj-code,'gisMT':U,'OflinePswd':U)
+     1493          .
+     1494       if gismt-OflineLogin <> "" and gismt-OflinePswd <> ""
+     1495       then gismt-OflineAutoriz = ConvBase64(gismt-OflineLogin + ":" + gismt-OflinePswd).
+     1496       find first buf_code no-lock where
+     1497                  buf_code.parent eq "GisMtOffline"
+     1498              and buf_code.code   eq string(p-obj-code)
+     1499          no-error.
+     1500       if not avail buf_code then
+     1501       find first buf_code no-lock where
+     1502                  buf_code.parent eq "GisMtOffline"
+     1503              and buf_code.code   eq "0"
+     1504          no-error.
+     1505       if avail buf_code then  gismt-OflineDate = date(buf_code.CodeValue) no-error.
+     1506       else gismt-OflineDate = today.
+     1507     return "".
+     1508   end.
+     1509     CONSTRUCTOR PUBLIC marking (  ):
+     1510       SUPER ().
+     1511       DEFINE BUFFER buf_sys-ctrl FOR ub.sys-ctrl .
+     1512       DEFINE VARIABLE vRetProp AS CHARACTER NO-UNDO.
+     1513       DEFINE VARIABLE vCdnAdr AS CHARACTER NO-UNDO.
+     1514       FIND FIRST buf_sys-ctrl NO-LOCK NO-ERROR.
+     1515       IF AVAILABLE buf_sys-ctrl AND buf_sys-ctrl.db-num <> 0
+     1516       THEN DO:
+     1517          dbgPrint("marking.log", SUBSTITUTE("База &1 номер: &2", "'БД':U", buf_sys-ctrl.db-num)).
+     1518          vRetProp = get-gismt-prop ('БД':U,
+     1519                                     buf_sys-ctrl.db-num) NO-ERROR.
+     1520       END.
+     1521       ELSE DO:
+     1522          dbgPrint("marking.log", "Не определена БД").
+     1523       END.
+     1524       cashSts =  NEW cash().
+     1525     END.
+     1526     METHOD PUBLIC VOID hndler (req AS CLASS ibs.th.skt.Commands.iRequest):
+     1527       DEFINE VARIABLE vLC       AS LONGCHAR  NO-UNDO.
+     1528       DEFINE VARIABLE ii        AS INTEGER   NO-UNDO.
+     1529       DEFINE VARIABLE n         AS INTEGER   NO-UNDO.
+     1530       DEFINE VARIABLE mark-short AS CHARACTER NO-UNDO.
+     1531       DEFINE VARIABLE par       AS CHARACTER NO-UNDO.
+     1532       DEFINE VARIABLE val       AS CHARACTER NO-UNDO.
+     1533       DEFINE VARIABLE km        AS CHARACTER NO-UNDO.
+     1534       DEFINE BUFFER buf_marking FOR ub.marking.
+     1535       DEFINE BUFFER buf_marking-l FOR ub.marking-lines.
+     1536       DEFINE VARIABLE newSts    AS INTEGER   NO-UNDO.
+     1537       DEFINE VARIABLE obj-code  AS INTEGER NO-UNDO.
+     1538       DEFINE VARIABLE gdsCode   AS INTEGER NO-UNDO.
+     1539       DEFINE VARIABLE canSaleReturnedGoods AS LOGICAL NO-UNDO INIT FALSE.
+     1540       DEFINE VARIABLE listActions           AS CHARACTER NO-UNDO.
+     1541       DEFINE VARIABLE listActionsByMark     AS CHARACTER NO-UNDO.
+     1542       DEFINE VARIABLE listActionsUnlock     AS CHARACTER NO-UNDO.
+     1543       DEFINE VARIABLE listStatusesForSale   AS CHARACTER NO-UNDO.
+     1544       DEFINE VARIABLE listStatusesForSaleWithReturn AS CHARACTER NO-UNDO.
+     1545       DEFINE VARIABLE listStatusesForReturn AS CHARACTER NO-UNDO.
+     1546       DEFINE VARIABLE vAccMarkCheck AS CHARACTER NO-UNDO.
+     1547       DEFINE VARIABLE vAccMarkCheckOff AS CHARACTER NO-UNDO.
+     1548       DEFINE VARIABLE vCheckLocalMark  AS LOGICAl NO-UNDO INIT FALSE.
+     1549       ASSIGN
+     1550         mCheckSts = 1
+     1551         mReqId        = ""
+     1552         mReqTimeStamp = ""
+     1553         mInst         = ""
+     1554         mVersion      = ""
+     1555         answerFlag = FALSE
+     1556         cash       = ""
+     1557         shift_id   = ""
+     1558         chk_id     = ""
+     1559         cntx_id    = ""
+     1560         mark       = ""
+     1561         action     = ""
+     1562         shift_tbeg = ?
+     1563         shift_num  = 0
+     1564         gismt-WaitTimePlus = 0
+     1565         statusPOS = ?
+     1566         mSaveOnlineResult = no
+     1567       .
+     1568       thMarkSts = ObjSrv:Env:Marking:Sts:Mark.
+     1569       fix-codepage(vLC) = "UTF-8".
+     1570       LogWrite:WriteFileToLog(SUBSTITUTE("Авторизация маркированной продукции &1",
+     1571         req:QueryPar)).
+     1572       ASSIGN
+     1573         listActionsByMark = SUBSTITUTE("&1,&2",
+     1574           cashSts:SaleLock:NameProp,
+     1575           cashSts:ReturnLock:NameProp
+     1576         )
+     1577         listActionsUnlock = cashSts:Unlock:NameProp
+     1578         listActions = SUBSTITUTE("&1,&2,&3,&4",
+     1579           listActionsByMark,
+     1580           listActionsUnlock,
+     1581           cashSts:UnlockAll:NameProp,
+     1582           cashSts:Commit:NameProp
+     1583         )
+     1584       .
+     1585       n = NUM-ENTRIES (req:QueryPar, "&").
+     1586       DO ii = 1 TO n:
+     1587         ASSIGN
+     1588           par = ENTRY (1, ENTRY (ii, req:QueryPar, "&"), "=")
+     1589           val = ENTRY (2, ENTRY (ii, req:QueryPar, "&"), "=")
+     1590       no-error.
+     1591         IF ERROR-STATUS:ERROR
+     1592           THEN
+     1593         DO:
+     1594           vLC = CHR(123) + '"server_error":"Неверные параметры запроса."' + chr(125).
+     1595           sendContent(vLC).
+     1596           RETURN.
+     1597         END.
+     1598         CASE par:
+     1599           WHEN "cash" THEN
+     1600             DO:
+     1601               cash = val.
+     1602             END.
+     1603           WHEN "shift_id" THEN
+     1604             DO:
+     1605               shift_id = val.
+     1606             END.
+     1607           WHEN "check" THEN
+     1608             DO:
+     1609               chk_id = val.
+     1610             END.
+     1611           WHEN "mark" THEN
+     1612             DO:
+     1613               mMarkOrig = val.
+     1614               mark = percentDecoding (val).
+     1615             END.
+     1616           WHEN "context" THEN
+     1617             DO:
+     1618               cntx_id = val.
+     1619             END.
+     1620           WHEN "set" THEN
+     1621             DO:
+     1622               IF LOOKUP (val,listActions) = 0
+     1623                 THEN
+     1624               DO:
+     1625                 vLC = CHR(123) + substitute('"server_error":"Неверный тип &1 параметра set."', val) + chr(125).
+     1626                 sendContent(vLC).
+     1627                 RETURN.
+     1628               END.
+     1629               action = val.
+     1630             END.
+     1631           WHEN "shift_tbeg" THEN
+     1632             DO:
+     1633               shift_tbeg = DATE (INTEGER (SUBSTRING (val, 03, 2)), INTEGER (SUBSTRING (val, 01, 2)), INTEGER (SUBSTRING (val, 05, 4))) NO-ERROR.
+     1634             END.
+     1635           WHEN "shift_num" THEN
+     1636             DO:
+     1637               shift_num = int (val) NO-ERROR.
+     1638             END.
+     1639           WHEN "StatusPos" THEN
+     1640             DO:
+     1641               statusPOS = int (val) NO-ERROR.
+     1642             END.
+     1643           WHEN "isCheckedOffline" THEN
+     1644             DO:
+     1645               isCheckedOffline = logical (val) NO-ERROR.
+     1646             END.
+     1647         END CASE.
+     1648       END.
+     1649       IF cash = "" OR action = ""
+     1650         THEN
+     1651       DO:
+     1652         vLC = CHR(123) + substitute('"server_error":"Неверные параметры запроса."') + chr(125).
+     1653         sendContent(vLC).
+     1654         RETURN.
+     1655       END.
+     1656       obj-code = getObject(INTEGER(cash)).
+     1657       IF obj-code = ? THEN
+     1658       DO:
+     1659         vLC = CHR(123) + substitute('"server_error":"Не удалось определить магазин по кассе &1."', cash) + chr(125).
+     1660         sendContent(vLC).
+     1661         RETURN.
+     1662       END.
+     1663       EDOParSec = ObjSrv:Env:ParametrsOfSection:GetSectionEDO('маг':U, obj-code).
+     1664       CASE TRUE:
+     1665         WHEN CAN-DO(listActionsByMark,action) OR (CAN-DO(listActionsUnlock,action) AND mark <> "") THEN
+     1666         DO:
+     1667           IF mark = "" THEN DO:
+     1668             vLC = CHR(123) + substitute('"server_error":"Неверные параметры запроса. Не заполнен mark."') + chr(125).
+     1669             sendContent(vLC).
+     1670             RETURN.
+     1671           END.
+     1672           mark-short = GetCodeIdent(mark).
+     1673           IF mark-short = "" OR mark-short = ? THEN DO:
+     1674             vLC = CHR(123) + substitute('"server_error":"Неверные параметры запроса. Некорректный код марки."') + chr(125).
+     1675             sendContent(vLC).
+     1676             RETURN.
+     1677           END.
+     1678           FIND FIRST buf_marking EXCLUSIVE-LOCK WHERE buf_marking.mark BEGINS mark-short NO-WAIT NO-ERROR.
+     1679           IF action = cashSts:SaleLock:NameProp THEN
+     1680           DO:
+     1681              assign
+     1682                 mCheckGisMT = 0
+     1683                 mTypeMark = ""
+     1684                 .
+     1685              ChekTypeMarkByDm(mark).
+     1686              if statusPOS <> ? then do:
+     1687                  dbgPrint("marking.log", SUBSTITUTE("Проверка ГИС МТ была на кассе. Статус: &1 Проверка в ЛМЧЗ &2",
+     1688                                                     statusPOS,
+     1689                                                     isCheckedOffline
+     1690                                                     )).
+     1691                  assign
+     1692                     vCheckLocalMark = isCheckedOffline
+     1693                     mCheckSts = statusPOS
+     1694                     .
+     1695                  if not isCheckedOffline
+     1696                  then do:
+     1697                      mCheckGisMT = 1.
+     1698                      if mCheckSts = 0 then
+     1699                         vAccMarkCheck = "Запрет онлайн".
+     1700                      mCheckStsSave = mCheckSts .
+     1701                  end.
+     1702                  else do:
+     1703                      if mCheckSts = 0 then do:
+     1704                         vLC = getJson(0, vAccMarkCheck, mark).
+     1705                         sendContent(vLC).
+     1706                         RETURN.
+     1707                      end.
+     1708                      IF AVAIL buf_marking AND buf_marking.online-result = 0
+     1709                      THEN DO:
+     1710                          vAccMarkCheck = "Выполнить текущую онлайн-проверку не удалось. Продажа заблокирована по результату ранее выполненной проверки.".
+     1711                          vLC = getJson(0, vAccMarkCheck, mark).
+     1712                          sendContent(vLC).
+     1713                          RETURN.
+     1714                      END.
+     1715                  end.
+     1716                  if mCheckSts = 1 or mCheckSts = 2
+     1717                  then do:
+     1718                      vAccMarkCheckOff = ChekExpirationDate('маг':U,obj-code,buffer buf_marking).
+     1719                      vAccMarkCheck = vAccMarkCheckOff.
+     1720                  end.
+     1721                  dbgPrint("marking.log", SUBSTITUTE("Результат после обработки статуса с кассы: Комментарий: &1 Статус: &2 Проверка в ЛМЧЗ &3 mCheckGisMT &4 ",
+     1722                                                     vAccMarkCheck,
+     1723                                                     mCheckSts,
+     1724                                                     vCheckLocalMark,
+     1725                                                     mCheckGisMT
+     1726                                                     )).
+     1727              end.
+     1728              else do:
+     1729                  vAccMarkCheck = ChekAccessMark('маг':U,obj-code,mark,mark-short).
+     1730                  dbgPrint("marking.log", SUBSTITUTE("Проверка ГИС МТ: &1 Статус: &2 mReqId &3 mReqTimeStamp &4 mCheckGisMT &5",
+     1731                                                     vAccMarkCheck,
+     1732                                                     mCheckSts,
+     1733                                                     mReqId,
+     1734                                                     mReqTimeStamp,
+     1735                                                     mCheckGisMT)).
+     1736                  IF mCheckSts = 0 OR
+     1737                     mCheckSts = 3
+     1738                  THEN DO:
+     1739                     vAccMarkCheck = vAccMarkCheck + "Снимите с продажи и передайте товар управляющему/старшему смены".
+     1740                  END.
+     1741                  IF mCheckSts = 4 THEN DO:
+     1742                     vLC = getJson(0, vAccMarkCheck, mark).
+     1743                     sendContent(vLC).
+     1744                     RETURN.
+     1745                  END.
+     1746                  IF (mCheckSts = 2 AND mCheckGisMT <> 1) OR mCheckGisMT = 2 THEN DO:
+     1747                     dbgPrint("marking.log", SUBSTITUTE("Считываем online-result: &1.",
+     1748                                                       IF NOT AVAIL buf_marking THEN "marking не найдена"
+     1749                                                       ELSE STRING(buf_marking.online-result))).
+     1750                     IF AVAIL buf_marking AND buf_marking.online-result = 0
+     1751                     THEN DO:
+     1752                         vAccMarkCheck = "Выполнить текущую онлайн-проверку не удалось. Продажа заблокирована по результату ранее выполненной проверки. Снимите с продажи и передайте товар управляющему/старшему смены".
+     1753                         vLC = getJson(0, vAccMarkCheck, mark).
+     1754                         sendContent(vLC).
+     1755                         RETURN.
+     1756                     END.
+     1757                     ELSE DO:
+     1758                         vAccMarkCheckOff = ChekLocalMark(mark-short).
+     1759                         vCheckLocalMark = TRUE.
+     1760                         if vAccMarkCheckOff = "" and
+     1761                            mCheckSts = 2 and
+     1762                            available buf_marking
+     1763                         then
+     1764                            vAccMarkCheckOff = ChekExpirationDate('маг':U,obj-code,buffer buf_marking).
+     1765                         if vAccMarkCheckOff <> "" and vAccMarkCheck begins "Сообщите"
+     1766                         then vAccMarkCheck = vAccMarkCheckOff + " Также с" + substring(vAccMarkCheck,2).
+     1767                         else vAccMarkCheck = vAccMarkCheckOff + vAccMarkCheck.
+     1768                     END.
+     1769                 END.
+     1770              END.
+     1771           END.
+     1772           IF NOT AVAILABLE (buf_marking) THEN
+     1773           DO:
+     1774             IF LOCKED buf_marking THEN DO:
+     1775                vLC = getJson(0, "С маркой " + mark-short + " уже работают. ", mark).
+     1776                sendContent(vLC).
+     1777                RETURN.
+     1778             END.
+     1779             CASE action:
+     1780               WHEN cashSts:SaleLock:NameProp THEN
+     1781               DO:
+     1782                 createMark(mark-short, buffer buf_marking).
+     1783                 IF NOT vCheckLocalMark
+     1784                    AND AVAILABLE buf_marking
+     1785                 THEN DO:
+     1786                   setOnlineResult(BUFFER buf_marking).
+     1787                 END.
+     1788                 IF mCheckSts = 0 OR
+     1789                    mCheckSts = 3
+     1790                 THEN DO:
+     1791                    vLC = getJson(0, vAccMarkCheck, mark).
+     1792                    sendContent(vLC).
+     1793                    RETURN.
+     1794                 END.
+     1795                 IF AVAILABLE buf_marking THEN
+     1796                   answerFlag = TRUE.
+     1797                 vLC = setMarkStatus (
+     1798                   thMarkSts:SaleWaitLock:KeyIntDB,
+     1799                   "cash:" +  cash + ":" + "context:" + cntx_id,
+     1800                   IF mCheckSts = 2 THEN vAccMarkCheck ELSE cashSts:SaleLock:Label_,
+     1801                   cashSts:NotAccessible:Label_,
+     1802                   buffer buf_marking).
+     1803               END.
+     1804               WHEN cashSts:ReturnLock:NameProp THEN
+     1805               DO:
+     1806                 createMark(mark-short, buffer buf_marking).
+     1807                 IF AVAILABLE buf_marking THEN
+     1808                   answerFlag = TRUE.
+     1809                 vLC = setMarkStatus (
+     1810                   thMarkSts:ReturnWaitLock:KeyIntDB,
+     1811                   "cash:" +  cash + ":" + "context:" + cntx_id,
+     1812                   cashSts:ReturnLock:Label_,
+     1813                   cashSts:NotAccessibleRet:Label_,
+     1814                   buffer buf_marking).
+     1815               END.
+     1816               OTHERWISE
+     1817               DO:
+     1818                 vLC = getJson(0, "Операция невозможна. Марка не найдена.", mark).
+     1819               END.
+     1820             END CASE.
+     1821           END.
+     1822           ELSE
+     1823           DO:
+     1824             IF  action = cashSts:SaleLock:NameProp
+     1825             AND NOT vCheckLocalMark THEN
+     1826               setOnlineResult(BUFFER buf_marking).
+     1827             IF action = cashSts:SaleLock:NameProp AND
+     1828                (mCheckSts = 0 OR mCheckSts = 3)
+     1829             THEN DO:
+     1830                    vLC = getJson(0, vAccMarkCheck, mark).
+     1831                    sendContent(vLC).
+     1832                    RETURN.
+     1833             END.
+     1834             IF (action = cashSts:SaleLock:NameProp OR action = cashSts:ReturnLock:NameProp)
+     1835                AND (buf_marking.sts = thMarkSts:SaleWaitLock:KeyIntDB OR buf_marking.sts = thMarkSts:ReturnWaitLock:KeyIntDB)
+     1836                AND buf_marking.loc-key BEGINS "cash"
+     1837             THEN DO:
+     1838               vLC = getJson(0, SUBSTITUTE (
+     1839                 "Операция невозможна. Статус марки - &1 на кассе &2",
+     1840                 thMarkSts:GetLabel(buf_marking.sts),
+     1841                 TRIM(ENTRY(2, buf_marking.loc-key, ":"))),
+     1842                 mark
+     1843               ).
+     1844               sendContent(vLC).
+     1845               RETURN.
+     1846             END.
+     1847             ChekTypeMarkByDm(mark).
+     1848             IF mTypeMark <> "" THEN
+     1849               canSaleReturnedGoods = EDOParSec:GetIsSaleReturnForType(mTypeMark).
+     1850             ASSIGN
+     1851               listStatusesForSale = SUBSTITUTE("&1,&2",thMarkSts:Checked_:KeyIntDB,thMarkSts:FreeZone:KeyIntDB)
+     1852               listStatusesForSaleWithReturn = SUBSTITUTE("&1,&2",listStatusesForSale,thMarkSts:ReturnLock:KeyIntDB)
+     1853               listStatusesForReturn = SUBSTITUTE("&1,&2",listStatusesForSale,thMarkSts:SaleLock:KeyIntDB)
+     1854             .
+     1855             CASE action:
+     1856               WHEN cashSts:SaleLock:NameProp THEN
+     1857               DO:
+     1858                 IF CAN-DO(
+     1859                   IF canSaleReturnedGoods THEN listStatusesForSaleWithReturn ELSE listStatusesForSale,
+     1860                   STRING(buf_marking.sts)
+     1861                 ) THEN
+     1862                 DO:
+     1863                   answerFlag = TRUE.
+     1864                 END.
+     1865                 vLC = setMarkStatus (
+     1866                   thMarkSts:SaleWaitLock:KeyIntDB,
+     1867                   "cash:" +  cash + ":" + "context:" + cntx_id,
+     1868                   IF mCheckSts = 2 THEN vAccMarkCheck ELSE cashSts:SaleLock:Label_,
+     1869                   SUBSTITUTE ("Операция невозможна. Статус марки - &1.", thMarkSts:GetProp(buf_marking.sts):Label_),
+     1870                   buffer buf_marking).
+     1871               END.
+     1872               WHEN cashSts:ReturnLock:NameProp THEN
+     1873               DO:
+     1874                 IF CAN-DO(listStatusesForReturn, STRING(buf_marking.sts)) THEN
+     1875                 DO:
+     1876                   answerFlag = TRUE.
+     1877                 END.
+     1878                 vLC = setMarkStatus (
+     1879                   thMarkSts:ReturnWaitLock:KeyIntDB,
+     1880                   "cash:" +  cash + ":" + "context:" + cntx_id,
+     1881                   cashSts:ReturnLock:Label_,
+     1882                   SUBSTITUTE ("Операция невозможна. Статус марки - &1.", thMarkSts:GetProp(buf_marking.sts):Label_),
+     1883                   buffer buf_marking).
+     1884               END.
+     1885               WHEN cashSts:Unlock:NameProp THEN
+     1886               DO:
+     1887                 IF buf_marking.loc-key = "" OR buf_marking.loc-key BEGINS "cash:" + cash
+     1888                 THEN DO:
+     1889                   answerFlag = TRUE.
+     1890                   vLC = setMarkStatus (
+     1891                     IF buf_marking.sts = thMarkSts:SaleWaitLock:KeyIntDB THEN thMarkSts:FreeZone:KeyIntDB ELSE thMarkSts:SaleLock:KeyIntDB,
+     1892                     "",
+     1893                     cashSts:Unlock:Label_,
+     1894                     SUBSTITUTE ("Операция невозможна. Статус марки - &1.", thMarkSts:GetProp(buf_marking.sts):Label_),
+     1895                     buffer buf_marking).
+     1896                 END.
+     1897                 ELSE DO:
+     1898                   vLC = getJson(0, SUBSTITUTE ("Операция невозможна. Статус марки - &1.", thMarkSts:GetProp(buf_marking.sts):Label_), mark).
+     1899                 END.
+     1900               END.
+     1901             END CASE.
+     1902           END.
+     1903         END.
+     1904         WHEN CAN-DO(listActionsUnlock,action) AND mark = "" THEN
+     1905         DO:
+     1906           answerFlag = TRUE.
+     1907           IF cntx_id = "" THEN
+     1908             vLC = unlockMarks("cash:" +  cash).
+     1909           ELSE
+     1910             vLC = unlockMarks("cash:" +  cash + ":" + "context:" + cntx_id).
+     1911         END.
+     1912         WHEN action = cashSts:Commit:NameProp THEN
+     1913         DO:
+     1914           answerFlag = TRUE.
+     1915           vLC = commitCheck().
+     1916         END.
+     1917         WHEN action = cashSts:UnlockAll:NameProp THEN
+     1918         DO:
+     1919           answerFlag = TRUE.
+     1920           vLC = unlockMarks("cash:" +  cash).
+     1921         END.
+     1922       END CASE.
+     1923       sendContent(vLC).
+     1924       RETURN.
+     1925     END METHOD.
+     1926     METHOD PUBLIC CHARACTER percentDecoding(encode-str AS CHAR):
+     1927       DEF VAR ii         AS INT.
+     1928       DEF VAR decode-str AS CHAR.
+     1929       DEF VAR entry-str  AS CHAR.
+     1930       decode-str = ENTRY (1, encode-str, "%").
+     1931       DO ii = 2 TO NUM-ENTRIES (encode-str,"%"):
+     1932         entry-str = ENTRY (ii, encode-str, "%").
+     1933         decode-str = decode-str + (IF entry-str <> "" THEN STRING (HEX-DECODE (SUBSTRING (entry-str, 1, 2))) + substring (entry-str, 3, LENGTH (entry-str)) ELSE "%").
+     1934       END.
+     1935       RETURN decode-str.
+     1936     END METHOD.
+     1937     METHOD PRIVATE VOID sendContent(inLC AS LONGCHAR):
+     1938       DEFINE VARIABLE v-cont-length AS INTEGER NO-UNDO.
+     1939       inLC = inLC + chr(13) + chr(10).
+     1940       v-cont-length = LENGTH(inLC,"RAW":U).
+     1941       SomeStr = SUBSTITUTE("HTTP/1.1 200 OK&1Server: 4GL&1Content-Type: text/html; charset=UTF-8&1Content-Length: &3&2&4",chr(13) + chr(10),chr(13) + chr(10)  + chr(13) + chr(10),STRING(v-cont-length),inLC).
+     1942       RETURN.
+     1943     END METHOD.
+     1944     METHOD PRIVATE CHARACTER getJson(stsInt AS INT, msg AS CHAR, mark AS CHAR):
+     1945       DEF VAR json-str AS CHAR NO-UNDO.
+     1946       mark = REPLACE (mark, '\', '\\').
+     1947       mark = REPLACE (mark, '"', '\"').
+     1948       IF stsInt = 1 AND mCheckSts = 2
+     1949       THEN stsInt = 2.
+     1950       json-str = CHR(123) + substitute ('"status":&1,"comment":"&2","reqid":"&3","reqtimestamp":"&4","inst":"&5","ver":"&6"',
+     1951                                          stsInt, msg, mReqId, mReqTimestamp, mInst, mVersion)
+     1952                  + CHR(125).
+     1953       RETURN json-str.
+     1954     END.
+     1955     METHOD PRIVATE CHARACTER setMarkStatus (
+     1956       state AS INTEGER,
+     1957       loc-key AS CHARACTER,
+     1958       msgOk   AS CHARACTER,
+     1959       msgError AS CHARACTER,
+     1960       buffer buf_marking FOR ub.marking
+     1961     ):
+     1962       IF answerFlag THEN
+     1963       DO:
+     1964         ASSIGN
+     1965           buf_marking.loc-key = loc-key
+     1966           buf_marking.sts = state
+     1967           buf_marking.last-change = NOW
+     1968         .
+     1969         ObjSrv:Lib:MarkingTree:UnGroupMark(buf_marking.mark).
+     1970         ObjSrv:Lib:MarkingTree:LockChkChildeMark(buf_marking.mark).
+     1971         RETURN getJson(1, msgOk , buf_marking.mark).
+     1972       END.
+     1973       RETURN getJson(0, msgError, buf_marking.mark).
+     1974     END METHOD.
+     1975     METHOD PRIVATE VOID createMark (
+     1976       mark AS CHARACTER,
+     1977       buffer buf_marking FOR ub.marking
+     1978     ):
+     1979       CREATE buf_marking.
+     1980       ASSIGN
+     1981         buf_marking.mark    = mark
+     1982         buf_marking.sts     = thMarkSts:FreeZone:KeyIntDB
+     1983       .
+     1984     END METHOD.
+     1985     METHOD PRIVATE VOID setShift (
+     1986       mark AS CHARACTER,
+     1987       shiftBeg AS DATE,
+     1988       shiftNum AS INTEGER
+     1989     ):
+     1990       DEFINE BUFFER buf_marking-attr FOR ub.marking-attr.
+     1991       IF shiftBeg NE ?
+     1992       THEN DO:
+     1993         FIND FIRST buf_marking-attr WHERE buf_marking-attr.mark = mark AND buf_marking-attr.attr-code = "shift-date" NO-ERROR.
+     1994         IF NOT AVAILABLE buf_marking-attr
+     1995         THEN DO:
+     1996           CREATE buf_marking-attr.
+     1997           buf_marking-attr.mark = mark.
+     1998           buf_marking-attr.attr-code = "shift-date".
+     1999         END.
+     2000         buf_marking-attr.attr-value = STRING (shiftBeg).
+     2001       END.
+     2002       IF shiftNum NE ?
+     2003       THEN DO:
+     2004         FIND FIRST buf_marking-attr WHERE buf_marking-attr.mark = mark AND buf_marking-attr.attr-code = "shift-num" NO-ERROR.
+     2005         IF NOT AVAILABLE buf_marking-attr
+     2006         THEN DO:
+     2007           CREATE buf_marking-attr.
+     2008           buf_marking-attr.mark = mark.
+     2009           buf_marking-attr.attr-code = "shift-num".
+     2010         END.
+     2011         buf_marking-attr.attr-value = STRING (shiftNum).
+     2012       END.
+     2013     END METHOD.
+     2014     METHOD PRIVATE INTEGER getObject (
+     2015       cash AS INTEGER
+     2016     ):
+     2017       DEFINE BUFFER buf_cash-desk FOR ub.cash-desk.
+     2018       FIND buf_cash-desk WHERE buf_cash-desk.cash-num = cash NO-LOCK NO-ERROR.
+     2019       RETURN IF AVAILABLE buf_cash-desk THEN buf_cash-desk.obj-code ELSE ?.
+     2020     END METHOD.
+     2021     METHOD OVERRIDE PUBLIC VOID Execute_(req AS CLASS IRequest, resp AS CLASS IResponse):
+     2022     END METHOD.
+     2023     METHOD PRIVATE CHARACTER unlockMarks (
+     2024       loc-key AS CHARACTER
+     2025     ):
+     2026       DEFINE VARIABLE newSts    AS INTEGER   NO-UNDO.
+     2027       DEFINE BUFFER buf_marking FOR ub.marking.
+     2028       DEFINE BUFFER buf_marking-l FOR ub.marking-lines.
+     2029       REPEAT PRESELECT EACH buf_marking EXCLUSIVE-LOCK WHERE
+     2030                buf_marking.loc-key BEGINS loc-key
+     2031                AND lookup("chk_num",buf_marking.loc-key,":") = 0
+     2032                :
+     2033         FIND NEXT buf_marking.
+     2034         IF ObjSrv:Lib:MarkingTree:LevelDown(buf_marking.mark)
+     2035         THEN DO:
+     2036             setMarkStatus (
+     2037               IF buf_marking.sts = thMarkSts:SaleWaitLock:KeyIntDB THEN thMarkSts:FreeZone:KeyIntDB ELSE thMarkSts:SaleLock:KeyIntDB,
+     2038               "",
+     2039               "",
+     2040               "",
+     2041               buffer buf_marking)
+     2042             .
+     2043             setShift(buf_marking.mark, shift_tbeg, shift_num).
+     2044         END.
+     2045       END.
+     2046       REPEAT PRESELECT EACH buf_marking EXCLUSIVE-LOCK WHERE
+     2047                buf_marking.loc-key BEGINS loc-key
+     2048                AND lookup("chk_num",buf_marking.loc-key,":") = 0
+     2049                :
+     2050         FIND NEXT buf_marking.
+     2051         setMarkStatus (
+     2052           IF buf_marking.sts = thMarkSts:SaleWaitLock:KeyIntDB THEN thMarkSts:FreeZone:KeyIntDB ELSE thMarkSts:SaleLock:KeyIntDB,
+     2053           "",
+     2054           "",
+     2055           "",
+     2056           buffer buf_marking)
+     2057         .
+     2058         setShift(buf_marking.mark, shift_tbeg, shift_num).
+     2059       END.
+     2060       RETURN getJson(1, cashSts:UnlockAll:Label_, mark).
+     2061     END METHOD.
+     2062     METHOD PRIVATE CHARACTER commitCheck ():
+     2063       DEFINE BUFFER buf_marking FOR ub.marking.
+     2064       DEFINE VARIABLE vCnt AS INT NO-UNDO.
+     2065       vCnt = 0.
+     2066       REPEAT PRESELECT EACH buf_marking EXCLUSIVE-LOCK WHERE buf_marking.loc-key = "cash:" +  cash + ":" + "context:" + cntx_id:
+     2067         FIND NEXT buf_marking.
+     2068         IF ObjSrv:Lib:MarkingTree:LevelDown(buf_marking.mark)
+     2069         THEN DO:
+     2070            setMarkStatus (
+     2071               IF buf_marking.sts = thMarkSts:SaleWaitLock:KeyIntDB THEN thMarkSts:SaleLock:KeyIntDB ELSE thMarkSts:ReturnLock:KeyIntDB,
+     2072               "cash:" +  cash + ":" + "context:" + cntx_id + ":" + "chk_num:" + chk_id,
+     2073               "",
+     2074               "",
+     2075               buffer buf_marking)
+     2076            .
+     2077            setShift(buf_marking.mark, shift_tbeg, shift_num).
+     2078            vCnt = vCnt + 1.
+     2079         END.
+     2080       END.
+     2081       REPEAT PRESELECT EACH buf_marking EXCLUSIVE-LOCK WHERE buf_marking.loc-key = "cash:" +  cash + ":" + "context:" + cntx_id:
+     2082         FIND NEXT buf_marking.
+     2083         setMarkStatus (
+     2084           IF buf_marking.sts = thMarkSts:SaleWaitLock:KeyIntDB THEN thMarkSts:SaleLock:KeyIntDB ELSE thMarkSts:ReturnLock:KeyIntDB,
+     2085           "cash:" +  cash + ":" + "context:" + cntx_id + ":" + "chk_num:" + chk_id,
+     2086           "",
+     2087           "",
+     2088           buffer buf_marking)
+     2089         .
+     2090         setShift(buf_marking.mark, shift_tbeg, shift_num).
+     2091         vCnt = vCnt + 1.
+     2092       END.
+     2093       RETURN IF vCnt = 0
+     2094         THEN getJson(0, "По данной кассе не было маркированого товара", mark)
+     2095         ELSE getJson(1, cashSts:Commit:Label_ + " Зарезервировано кол-во " + string (vCnt), mark).
+     2096     END METHOD.
+     2097     METHOD PRIVATE CHARACTER FixErrGisMT ():
+     2098       DEFINE VARIABLE vErrSts AS CHARACTER NO-UNDO.
+     2099       DEFINE VARIABLE vTimeBegErr AS DATETIME-TZ NO-UNDO.
+     2100       DEFINE VARIABLE vTimeAvail  AS INTEGER     NO-UNDO.
+     2101       DEFINE BUFFER buf_code FOR ub.code.
+     2102       ASSIGN
+     2103          mCheckSts = 2
+     2104          vErrSts = ""
+     2105          .
+     2106       fixerr:
+     2107       DO TRANSACTION ON ERROR UNDO, RETRY fixerr:
+     2108          FIND FIRST buf_code WHERE buf_code.parent EQ "GisMt"
+     2109                                AND buf_code.code   EQ "GisMtErr"
+     2110             NO-LOCK NO-ERROR.
+     2111          IF NOT AVAILABLE buf_code
+     2112          THEN DO:
+     2113              dbgPrint("marking.log", "Создаем новый справочник для фиксации времени сбоя онлайн-проверки КМ").
+     2114             FIND FIRST buf_code WHERE buf_code.parent EQ ""
+     2115                              AND buf_code.code   EQ "GisMt"
+     2116             NO-LOCK NO-ERROR.
+     2117             IF NOT AVAILABLE buf_code THEN DO:
+     2118               CREATE buf_code.
+     2119               ASSIGN
+     2120                  buf_code.parent = ""
+     2121                  buf_code.code = "GisMt"
+     2122                  buf_code.codename = "Cбой онлайн-проверки КМ"
+     2123                  .
+     2124               RELEASE buf_code NO-ERROR.
+     2125             END.
+     2126             CREATE buf_code.
+     2127             ASSIGN
+     2128               buf_code.parent = "GisMt"
+     2129               buf_code.code = "GisMtErr"
+     2130               buf_code.codename = "Время сбоя онлайн-проверки КМ"
+     2131               buf_code.codevalue = STRING(NOW)
+     2132               .
+     2133             RELEASE buf_code NO-ERROR.
+     2134          END.
+     2135          ELSE DO:
+     2136             dbgPrint("marking.log", "Текущее временя сбоя ГИС МТ: " + buf_code.codevalue).
+     2137             IF buf_code.codevalue > "" THEN DO:
+     2138                vTimeBegErr = DATETIME-TZ(buf_code.codevalue) NO-ERROR.
+     2139                IF gismt-MaxTime <> ? AND
+     2140                   gismt-TimeFalStart <> ? AND
+     2141                   vTimeBegErr <> ?
+     2142                THEN DO:
+     2143                   IF vTimeBegErr + gismt-MaxTime * 3600000 < NOW
+     2144                   THEN DO:
+     2145                      ASSIGN
+     2146                         mCheckSts = 4
+     2147                         vErrSts = "С момента начала сбоя онлайн-проверки прошло более "
+     2148                                   + string(gismt-MaxTime)
+     2149                                   + " часов, реализация маркированных товаров невозможна. "
+     2150                         .
+     2151                   END.
+     2152                   ELSE IF vTimeBegErr + gismt-TimeFalStart * 3600000 <= NOW
+     2153                   THEN DO:
+     2154                      ASSIGN
+     2155                         vTimeAvail = ROUND((vTimeBegErr + gismt-MaxTime * 3600000 - NOW) / 3600000,0)
+     2156                         vErrSts = "Сообщите управляющему, что до блокировки продаж маркированных товаров из-за недоступности Честного знака осталось: "
+     2157                                   + string(vTimeAvail) + " ч. "
+     2158                         .
+     2159                   END.
+     2160                END.
+     2161             END.
+     2162             IF (buf_code.codevalue > "" AND vTimeBegErr = ?)
+     2163              OR buf_code.codevalue = "" THEN
+     2164             DO:
+     2165                 FIND FIRST buf_code WHERE buf_code.parent EQ "GisMt"
+     2166                              AND buf_code.code   EQ "GisMtErr"
+     2167                 EXCLUSIVE-LOCK NO-WAIT NO-ERROR.
+     2168                 IF AVAIL buf_code THEN
+     2169                 DO:
+     2170                   buf_code.codevalue = STRING(NOW).
+     2171                   dbgPrint("marking.log", "Фиксация времени сбоя ГИС МТ: " + buf_code.codevalue).
+     2172                   RELEASE buf_code NO-ERROR.
+     2173                   IF ERROR-STATUS:ERROR THEN
+     2174                      dbgPrint("marking.log", "Ошибка фиксации времени сбоя ГИС МТ: " + ERROR-STATUS:GET-MESSAGE(1)).
+     2175                 END.
+     2176                 ELSE IF LOCKED buf_code THEN
+     2177                 DO:
+     2178                    dbgPrint("marking.log", "Ошибка фиксации времени сбоя ГИС МТ - запись заблокирована").
+     2179                 END.
+     2180             END.
+     2181          END.
+     2182       END.
+     2183       IF RETRY THEN DO:
+     2184           dbgPrint("marking.log", "Ошибка фиксации времени сбоя ГИС МТ").
+     2185       END.
+     2186       RETURN vErrSts.
+     2187     END METHOD.
+     2188     METHOD PRIVATE VOID SetNoErrGisMT ():
+     2189        DEF BUFFER buf_code FOR ub.code.
+     2190         FIND FIRST buf_code WHERE
+     2191                    buf_code.parent EQ "GisMt"
+     2192                AND buf_code.code   EQ "GisMtErr"
+     2193            NO-LOCK NO-ERROR.
+     2194         if avail buf_code and buf_code.codevalue <> "" then
+     2195         do:
+     2196             setnoerr:
+     2197             DO TRANSACTION ON ERROR UNDO, RETRY setnoerr:
+     2198                FIND FIRST buf_code WHERE buf_code.parent EQ "GisMt"
+     2199                                      AND buf_code.code   EQ "GisMtErr"
+     2200                   EXCLUSIVE-LOCK NO-WAIT NO-ERROR.
+     2201                IF AVAILABLE buf_code
+     2202                THEN DO:
+     2203                   buf_code.codevalue = "".
+     2204                   release buf_code no-error.
+     2205                END.
+     2206                ELSE IF LOCKED buf_code THEN
+     2207                   dbgPrint("marking.log", "Запись в справочнике для сброса времени сбоя ГИС МТ заблокирована").
+     2208             END.
+     2209             IF RETRY THEN DO:
+     2210                dbgPrint("marking.log", "Ошибка сброса времени сбоя ГИС МТ").
+     2211             END.
+     2212         end.
+     2213     END METHOD.
+     2214     METHOD PRIVATE LOGICAL GetMarkProp (
+     2215        p-obj-type  AS CHARACTER,
+     2216        p-obj-code  AS INTEGER,
+     2217        p-param-code AS CHARACTER,
+     2218        p-type-mark AS CHARACTER
+     2219        ):
+     2220         DEFINE VARIABLE v-value-character AS CHARACTER NO-UNDO.
+     2221         v-value-character = get-thbj-attr-prop(p-obj-type,p-obj-code,'marking':U,p-param-code).
+     2222         dbgPrint("marking.log", SUBSTITUTE("Тип маркировки: p-param-code &1 v-value-character &2 тип маркировки &3",
+     2223                                            p-param-code,
+     2224                                            v-value-character,
+     2225                                            p-type-mark)).
+     2226         IF LOOKUP (p-type-mark,v-value-character) > 0
+     2227         THEN RETURN YES.
+     2228         ELSE RETURN NO.
+     2229     END METHOD.
+     2230     METHOD PRIVATE INTEGER GetGisMTCheck (
+     2231        p-obj-type  AS CHARACTER,
+     2232        p-obj-code  AS INTEGER,
+     2233        mark AS CHARACTER,
+     2234        mark-short AS CHARACTER
+     2235     ):
+     2236       DEFINE VARIABLE vInn           AS CHARACTER   NO-UNDO.
+     2237       DEFINE VARIABLE vErrSts        AS CHARACTER   NO-UNDO.
+     2238       DEFINE VARIABLE cmd            AS CHARACTER   NO-UNDO.
+     2239       DEFINE VARIABLE cmdlog         AS CHARACTER   NO-UNDO.
+     2240       DEFINE VARIABLE CmdParamProxy  AS CHARACTER   NO-UNDO.
+     2241       DEFINE VARIABLE vFileToken     AS CHARACTER   NO-UNDO.
+     2242       DEFINE VARIABLE vFileBat       AS CHARACTER   NO-UNDO.
+     2243       DEFINE VARIABLE vFileResult    AS CHARACTER   NO-UNDO.
+     2244       DEFINE VARIABLE vFileResultCnv AS CHARACTER   NO-UNDO.
+     2245       DEFINE VARIABLE vFileResultErr AS CHARACTER   NO-UNDO.
+     2246       DEFINE VARIABLE vFileresultXml AS CHARACTER   NO-UNDO.
+     2247       DEFINE VARIABLE vFileLog       AS CHARACTER   NO-UNDO.
+     2248       DEFINE VARIABLE vlongJson      AS LONGCHAR    NO-UNDO CASE-SENSITIVE.
+     2249       DEFINE VARIABLE vlongJsonError AS LONGCHAR    NO-UNDO CASE-SENSITIVE.
+     2250       DEFINE VARIABLE vMark          AS CHARACTER   NO-UNDO CASE-SENSITIVE.
+     2251       DEFINE VARIABLE vDataMark      AS CHARACTER   NO-UNDO.
+     2252       DEFINE VARIABLE vDataMarkLM    AS CHARACTER   NO-UNDO.
+     2253       DEFINE VARIABLE vRetProp       AS CHARACTER   NO-UNDO.
+     2254       DEFINE VARIABLE v-value-character AS CHARACTER NO-UNDO .
+     2255       DEFINE VARIABLE v-value-date      AS DATE      NO-UNDO .
+     2256       DEFINE VARIABLE v-value-decimal   AS DECIMAL   NO-UNDO .
+     2257       DEFINE VARIABLE v-value-integer   AS INTEGER   NO-UNDO .
+     2258       DEFINE VARIABLE v-value-logical   AS LOGICAL   NO-UNDO .
+     2259       DEFINE VARIABLE v-param-type      AS CHARACTER NO-UNDO .
+     2260       DEFINE VARIABLE v-param-value     AS CHARACTER NO-UNDO .
+     2261       DEFINE VARIABLE vRetOk   AS LOGICAL     NO-UNDO.
+     2262       DEFINE VARIABLE vRetVal  AS INTEGER     NO-UNDO.
+     2263       DEFINE VARIABLE vCh      AS CHARACTER   NO-UNDO.
+     2264       DEFINE VARIABLE vBefCurl AS DATETIME-TZ NO-UNDO.
+     2265       DEFINE VARIABLE vAftCurl AS DATETIME-TZ NO-UNDO.
+     2266       DEFINE VARIABLE vpid     AS INTEGER     NO-UNDO.
+     2267       DEFINE VARIABLE vTimePause AS INTEGER   NO-UNDO.
+     2268       DEFINE VARIABLE vGisAdress AS CHARACTER   NO-UNDO.
+     2269       DEFINE VARIABLE vGisAdrCDN AS CHARACTER   NO-UNDO.
+     2270       DEFINE VARIABLE vTimeStart AS DATETIME-TZ NO-UNDO.
+     2271       DEFINE VARIABLE vTimeNow   AS DATETIME-TZ NO-UNDO.
+     2272       DEFINE VARIABLE vRetCdn    AS LOGICAL     NO-UNDO.
+     2273       DEFINE VARIABLE vNumRep AS INT64 NO-UNDO.
+     2274       DEFINE VARIABLE vNumMax AS INT64 NO-UNDO.
+     2275       DEFINE VARIABLE vVerLM  AS INT64 NO-UNDO.
+     2276       DEFINE VARIABLE vMarkShort    AS CHARACTER   NO-UNDO CASE-SENSITIVE.
+     2277       DEFINE VARIABLE vFileBatOf    AS CHARACTER   NO-UNDO.
+     2278       DEFINE VARIABLE vFileResOf    AS CHARACTER   NO-UNDO.
+     2279       DEFINE VARIABLE vFileResOfErr AS CHARACTER   NO-UNDO.
+     2280       DEFINE BUFFER buf_firm FOR ub.firm .
+     2281       DEFINE BUFFER buf_shop FOR ub.shop.
+     2282       DEFINE BUFFER buf_sys-ctrl FOR ub.sys-ctrl .
+     2283       ASSIGN
+     2284          vMark = mark
+     2285          vMark = REPLACE(vMark, '\', '\\')
+     2286          vMark = REPLACE(vMark, '/', '\/')
+     2287          vMark = REPLACE(vMark, '"', '\"')
+     2288          vMark = REPLACE(vMark,CHR(29),"\u001d")
+     2289          .
+     2290       EMPTY TEMP-TABLE ttmark-body.
+     2291       EMPTY TEMP-TABLE ttmark-check.
+     2292       EMPTY TEMP-TABLE ttlocal-mark.
+     2293       EMPTY TEMP-TABLE ttlocal-mark-code.
+     2294       dbgPrint("marking.log", SUBSTITUTE("Отправка запроса p-obj-type &1 p-obj-code &2 mark &3",
+     2295                                          p-obj-type,
+     2296                                          p-obj-code,
+     2297                                          vMark)).
+     2298       dbgPrint("marking.log", SUBSTITUTE("Заново считывать настройки подключения к ГИС МТ &1 ", gismt-UpdateRequest)).
+     2299       IF gismt-UpdateRequest THEN DO:
+     2300           FIND FIRST buf_sys-ctrl NO-LOCK NO-ERROR.
+     2301           IF AVAILABLE buf_sys-ctrl AND buf_sys-ctrl.db-num <> 0
+     2302           THEN DO:
+     2303               dbgPrint("marking.log", SUBSTITUTE("Cчитываем настройки подключения к ГИС МТ для &1 &2", "'БД':U",buf_sys-ctrl.db-num)).
+     2304               vRetProp = get-gismt-prop ('БД':U,
+     2305                                          buf_sys-ctrl.db-num) NO-ERROR.
+     2306           END.
+     2307       END.
+     2308       dbgPrint("marking.log", "gismt-info").
+     2309       vFileLog = "GisMtReq-" + replace(STRING(TODAY),"/","-") +  ".log".
+     2310       vCh = "".
+     2311       IF searchfile(vFileLog) <> ?
+     2312       THEN DO:
+     2313          FILE-INFO:FILE-NAME = searchfile(vFileLog).
+     2314          IF FILE-INFO:FILE-SIZE <> 0 THEN vCh = " ".
+     2315       END.
+     2316       OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2317       PUT STREAM out_data UNFORMATTED
+     2318         vCh SKIP NOW CHR(9) mMarkOrig CHR(9).
+     2319       OUTPUT STREAM out_data CLOSE.
+     2320       RUN gbl/_tmpfile.p ( "LMChz_data", ".txt", OUTPUT vDataMarkLM ) .
+     2321       CREATE tt-file-name.
+     2322       ASSIGN tt-file-name.tmpFileName = vDataMarkLM.
+     2323       dbgPrint("marking.log", SUBSTITUTE("vDataMarkLM &1 ", vDataMarkLM)).
+     2324       ASSIGN
+     2325          vMarkShort = mark-short
+     2326          vMarkShort = REPLACE(vMarkShort, '\', '\\')
+     2327          vMarkShort = REPLACE(vMarkShort, '/', '\/')
+     2328          vMarkShort = REPLACE(vMarkShort, '"', '\"') .
+     2329       dbgPrint("marking.log", SUBSTITUTE("Сконвертированная КИ: &1 ", vMarkShort)).
+     2330       IF R-INDEX(gismt-OflineAdress,"/v2") > 0
+     2331       THEN vVerLM = 2.
+     2332       ELSE vVerLM = 1.
+     2333       OUTPUT STREAM out_data TO value(vDataMarkLM).
+     2334       IF vVerLM = 2 THEN
+     2335          PUT STREAM out_data UNFORMATTED
+     2336             '~{"cis_list":[~{"cis":"' vMarkShort '"~}]~}' .
+     2337       ELSE
+     2338          PUT STREAM out_data UNFORMATTED
+     2339             '~{"cis_list":["' vMarkShort '"]~}' .
+     2340       OUTPUT STREAM out_data CLOSE.
+     2341       IF gismt-CrashSituat THEN DO:
+     2342          dbgPrint("marking.log", "Установлена аварийная ситуация.").
+     2343          OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2344          PUT STREAM out_data UNFORMATTED
+     2345             "Установлена аварийная ситуация в ГИС МТ" CHR(9).
+     2346          OUTPUT STREAM out_data CLOSE.
+     2347          vRetVal = GetResLocalMark(vDataMarkLM).
+     2348          RETURN 1.
+     2349       END.
+     2350       RUN gbl/_tmpfile.p ( "GisMT_data", ".txt", OUTPUT vDataMark ) .
+     2351       CREATE tt-file-name.
+     2352       ASSIGN tt-file-name.tmpFileName = vDataMark.
+     2353       dbgPrint("marking.log", SUBSTITUTE("vDataMark &1 ", vDataMark)).
+     2354       OUTPUT STREAM out_data TO value(vDataMark).
+     2355       PUT STREAM out_data UNFORMATTED
+     2356         '~{"codes":["' vMark '"]~}' .
+     2357       OUTPUT STREAM out_data CLOSE.
+     2358       IF gismt-AdressPort <> "" AND gismt-ProxyLogin <> "" AND gismt-ProxyPswd <> ""
+     2359       THEN CmdParamProxy = SUBSTITUTE ('-x &1 -U &2:&3',gismt-AdressPort,gismt-ProxyLogin,gismt-ProxyPswd).
+     2360       ELSE IF gismt-AdressPort <> "" THEN CmdParamProxy = SUBSTITUTE ('-x &1',gismt-AdressPort).
+     2361       ELSE CmdParamProxy = "".
+     2362       IF gismt-cdnTurnOn AND gismt-cdnRepeat
+     2363       THEN vNumMax = 2.
+     2364       ELSE vNumMax = 1.
+     2365       dbgPrint("marking.log", SUBSTITUTE(" Кол-во запросов по одной площадке &1 ", vNumMax)).
+     2366       vTimeStart = NOW.
+     2367       block_chgcdn:
+     2368       DO  WHILE TRUE:
+     2369          IF gismt-cdnTurnOn THEN DO:
+     2370              vGisAdrCDN = GetCDNAdress().
+     2371              IF vGisAdrCDN = "" THEN DO:
+     2372                 dbgPrint("marking.log", "Нет доступных площадок").
+     2373                 OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2374                 PUT STREAM out_data UNFORMATTED
+     2375                    CHR(9) "Нет доступных площадок для обращения в ГИС МТ" CHR(9).
+     2376                 OUTPUT STREAM out_data CLOSE.
+     2377                 IF vFileResult = "" THEN DO:
+     2378                    vRetVal = GetResLocalMark(vDataMarkLM).
+     2379                 END.
+     2380                 RETURN 2.
+     2381              END.
+     2382              vGisAdress = vGisAdrCDN + "/api/v4/true-api/codes/check".
+     2383          END.
+     2384          ELSE vGisAdress = gismt-GisAdress.
+     2385          block_repeat:
+     2386          DO vNumRep = 1 TO vNumMax:
+     2387              IF vNumRep > 1 THEN DO:
+     2388                  dbgPrint("marking.log", SUBSTITUTE("Повторный запрос на площадку &1 ", vGisAdress)).
+     2389              END.
+     2390              RUN gbl/_tmpfile.p ( "ChkGisMTRes", ".txt", OUTPUT vFileResult ) .
+     2391              CREATE tt-file-name.
+     2392              ASSIGN tt-file-name.tmpFileName = vFileResult.
+     2393              RUN gbl/_tmpfile.p ( "ChkGisMTResErr", ".txt", OUTPUT vFileResultErr ) .
+     2394              CREATE tt-file-name.
+     2395              ASSIGN tt-file-name.tmpFileName = vFileResultErr.
+     2396              RUN gbl/_tmpfile.p ( "ChkGisMT", ".bat", OUTPUT vFileBat ) .
+     2397              CREATE tt-file-name.
+     2398              ASSIGN tt-file-name.tmpFileName = vFileBat.
+     2399              dbgPrint("marking.log", SUBSTITUTE("vFileResult &1 ", vFileResult)).
+     2400              dbgPrint("marking.log", SUBSTITUTE("vFileResultErr &1 ", vFileResultErr)).
+     2401              dbgPrint("marking.log", SUBSTITUTE("vFileBat &1 ", vFileBat)).
+     2402              IF vNumRep = 1 THEN DO:
+     2403                  RUN gbl/_tmpfile.p ( "ChkLMRes", ".txt", OUTPUT vFileResOf ) .
+     2404                  CREATE tt-file-name.
+     2405                  ASSIGN tt-file-name.tmpFileName = vFileResOf
+     2406                         tt-file-name.ofline = YES.
+     2407                  RUN gbl/_tmpfile.p ( "ChkLMResErr", ".txt", OUTPUT vFileResOfErr ) .
+     2408                  CREATE tt-file-name.
+     2409                  ASSIGN tt-file-name.tmpFileName = vFileResOfErr.
+     2410                  RUN gbl/_tmpfile.p ( "ChkLM", ".bat", OUTPUT vFileBatOf ) .
+     2411                  CREATE tt-file-name.
+     2412                  ASSIGN tt-file-name.tmpFileName = vFileBatOf.
+     2413                  dbgPrint("marking.log", SUBSTITUTE("vFileResOf &1 ", vFileResOf)).
+     2414                  dbgPrint("marking.log", SUBSTITUTE("vFileResOfErr &1 ", vFileResOfErr)).
+     2415                  dbgPrint("marking.log", SUBSTITUTE("vFileBatOf &1 ", vFileBatOf)).
+     2416              END.
+     2417              ELSE ASSIGN
+     2418                     vFileResOf = ""
+     2419                     vFileResOfErr = ""
+     2420                     vFileBatOf = ""
+     2421                     .
+     2422              vRetVal = RunCurlGisMT(vGisAdress,
+     2423                                     vDataMark,
+     2424                                     vDataMarkLM,
+     2425                                     CmdParamProxy,
+     2426                                     vFileResult,
+     2427                                     vFileResultErr,
+     2428                                     vFileBat,
+     2429                                     vFileResOf,
+     2430                                     vFileResOfErr,
+     2431                                     vFileBatOf).
+     2432              dbgPrint("marking.log", SUBSTITUTE("Файл ответа &1 результат &1 ", searchFile(vFileResult), vRetVal)).
+     2433              vTimeNow = NOW.
+     2434              OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2435              PUT STREAM out_data UNFORMATTED
+     2436                 vGisAdress CHR(9) vTimeNow CHR(9).
+     2437              OUTPUT STREAM out_data CLOSE.
+     2438              IF searchFile(vfileresult) = ?
+     2439              THEN DO :
+     2440                  OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2441                  PUT STREAM out_data UNFORMATTED
+     2442                     "Отсутствует ответ ГИС МТ " CHR(9).
+     2443                  OUTPUT STREAM out_data CLOSE.
+     2444              END .
+     2445              ELSE DO:
+     2446                  FILE-INFO:FILE-NAME = searchFile(vfileresult) .
+     2447                  IF FILE-INFO:FILE-SIZE = 0
+     2448                  THEN DO :
+     2449                      OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2450                      PUT STREAM out_data UNFORMATTED
+     2451                         "Отсутствует ответ ГИС МТ " CHR(9).
+     2452                      OUTPUT STREAM out_data CLOSE.
+     2453                  END .
+     2454                  ELSE DO:
+     2455                     dbgPrint("marking.log", SUBSTITUTE("Добавляем в лог ответ из файла &1 ", vFileResult)).
+     2456                     vlongJson = "".
+     2457                     COPY-LOB FROM FILE vFileResult TO vlongJson NO-ERROR.
+     2458                     IF vlongJson = "" OR
+     2459                        ERROR-STATUS:ERROR OR
+     2460                        ERROR-STATUS:GET-MESSAGE(1) <> "" THEN DO:
+     2461                        dbgPrint("marking.log", SUBSTITUTE("Возникла ошибка при чтении ответа для записи в лог: &1 ", ERROR-STATUS:GET-MESSAGE(1))).
+     2462                     END.
+     2463                     ELSE DO:
+     2464                         IF vRetVal = -1 THEN DO:
+     2465                            vRetVal = ChkCurlGisMT (vlongJson).
+     2466                            dbgPrint("marking.log", SUBSTITUTE("Думали, что ответа нет, а файл есть, новый результат проверки: &1 ", vRetVal)).
+     2467                         END.
+     2468                         COPY-LOB FROM vlongJson TO FILE vFileLog APPEND NO-ERROR.
+     2469                         IF ERROR-STATUS:ERROR OR
+     2470                            ERROR-STATUS:GET-MESSAGE(1) <> ""
+     2471                         THEN DO:
+     2472                             dbgPrint("marking.log", SUBSTITUTE("Возникла ошибка при добавлении ответа в лог: &1 ", ERROR-STATUS:GET-MESSAGE(1))).
+     2473                         END.
+     2474                         ELSE dbgPrint("marking.log", SUBSTITUTE("Ответ ГИС МТ успешно добавлен в файл &1 ", vFileLog)).
+     2475                     END.
+     2476                  END.
+     2477              END.
+     2478              dbgPrint("marking.log", SUBSTITUTE("Ответ по запросу vRetVal &1", vRetVal)).
+     2479              IF vRetVal = 0 OR
+     2480                 vRetVal = 203 OR
+     2481                 vRetVal = 418
+     2482              THEN LEAVE block_chgcdn.
+     2483              IF vRetVal = 401 THEN DO:
+     2484                  OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2485                  PUT STREAM out_data UNFORMATTED
+     2486                     CHR(9) "Ошибка идентификации по API Key ".
+     2487                  OUTPUT STREAM out_data CLOSE.
+     2488                  LEAVE block_chgcdn.
+     2489              END.
+     2490              ELSE IF vRetVal > 400 AND
+     2491                 vRetVal < 500 AND
+     2492                 vRetVal <> 429
+     2493              THEN DO:
+     2494                 OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2495                 PUT STREAM out_data UNFORMATTED
+     2496                     CHR(9) "Ошибка: некорректный запрос ".
+     2497                 OUTPUT STREAM out_data CLOSE.
+     2498                 LEAVE block_chgcdn.
+     2499              END.
+     2500              IF vRetVal = 5000 AND vNumRep = vNumMax
+     2501              THEN DO:
+     2502                 OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2503                 PUT STREAM out_data UNFORMATTED
+     2504                     CHR(9) "Ошибка недоступности трансграна ".
+     2505                 OUTPUT STREAM out_data CLOSE.
+     2506                 LEAVE block_chgcdn.
+     2507              END.
+     2508              IF vNumRep = vNumMax
+     2509                  AND gismt-cdnTurnOn
+     2510              THEN DO:
+     2511                 vRetCdn = SetCDNAdressErr(vGisAdrCDN).
+     2512              END.
+     2513              IF vNumRep <> vNumMax AND
+     2514                 gismt-cdnTurnOn AND
+     2515                 gismt-cdnRepeat
+     2516              THEN DO:
+     2517                  IF vTimeStart + Int(gismt-WaitTime * 1000) < vTimeNow
+     2518                  THEN DO:
+     2519                     dbgPrint("marking.log", SUBSTITUTE("Время для повторного запроса не осталось: Начало &1 Время ожидания (с) &2 Сейчас &3  ", vTimeStart, gismt-WaitTime, vTimeNow)).
+     2520                     vRetCdn = SetCDNAdressErr(vGisAdrCDN).
+     2521                     LEAVE block_chgcdn.
+     2522                  END.
+     2523              END.
+     2524          END.
+     2525          IF gismt-cdnTurnOn AND gismt-cdnChange
+     2526          THEN DO:
+     2527              vTimeNow = NOW.
+     2528              IF vTimeStart + Int(gismt-WaitTime * 1000) < vTimeNow
+     2529              THEN DO:
+     2530                 dbgPrint("marking.log", SUBSTITUTE("Время подбора площадки закончилось: Начало &1 Время ожидания (с) &2 Сейчас &3  ", vTimeStart, gismt-WaitTime, vTimeNow)).
+     2531                 LEAVE block_chgcdn.
+     2532              END.
+     2533          END.
+     2534          ELSE LEAVE block_chgcdn.
+     2535       END.
+     2536       IF vRetVal <> 0 AND
+     2537          vRetVal <> 203 AND
+     2538          vRetVal <> 418 AND
+     2539          vRetVal <> 5000
+     2540       THEN DO:
+     2541          dbgPrint("marking.log", SUBSTITUTE("Получена ошибка с кодом &1 ", vRetVal)).
+     2542          RETURN 2.
+     2543       END.
+     2544       IF vRetVal = 203 OR
+     2545          vRetVal = 418 OR
+     2546          vRetVal = 5000
+     2547       THEN DO:
+     2548           dbgPrint("marking.log", SUBSTITUTE("Получена ошибка с кодом &1 ", vRetVal)).
+     2549          RETURN vRetVal.
+     2550       END.
+     2551       IF searchFile(vfileresult) = ?
+     2552       THEN DO :
+     2553          dbgPrint("marking.log", "Запрос не выполнен! Не могу найти файл ").
+     2554          RETURN 2.
+     2555       END .
+     2556       FILE-INFO:FILE-NAME = searchFile(vfileresult) .
+     2557       IF FILE-INFO:FILE-SIZE = 0
+     2558       THEN DO :
+     2559          dbgPrint("marking.log", "Запрос не выполнен! Файл-ответ пустой (размер 0 байт). ").
+     2560          RETURN 2.
+     2561       END.
+     2562       COPY-LOB FROM FILE vFileResult TO vlongJson NO-ERROR.
+     2563       COPY-LOB FROM FILE vFileresultErr TO vlongJsonError NO-ERROR.
+     2564       IF INDEX(vlongJsonError,"curl:") > 0 OR
+     2565          vlongJson BEGINS "<html>"
+     2566       THEN DO:
+     2567          dbgPrint("marking.log", "Ошибка ответа от сервиса ").
+     2568          OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2569          PUT STREAM out_data UNFORMATTED
+     2570            CHR(9) "Отсутствует ответ ГИС МТ ".
+     2571          OUTPUT STREAM out_data CLOSE.
+     2572          RETURN 2.
+     2573       END.
+     2574       ASSIGN
+     2575          vlongJson = REPLACE(vlongJson, "&lt;", "###lo-then###")
+     2576          vlongJson = REPLACE(vlongJson, "&Lt;", "###LO-then###")
+     2577          vlongJson = REPLACE(vlongJson, "&lT;", "###lo-THEN###")
+     2578          vlongJson = REPLACE(vlongJson, "&LT;", "###LO-THEN###")
+     2579          vlongJson = REPLACE(vlongJson, "&gt;", "###gr-then###")
+     2580          vlongJson = REPLACE(vlongJson, "&Gt;", "###GR-then###")
+     2581          vlongJson = REPLACE(vlongJson, "&gT;", "###gr-THEN###")
+     2582          vlongJson = REPLACE(vlongJson, "&GT;", "###GR-THEN###")
+     2583          vlongJson = REPLACE(vlongJson, "&", "&amp;")
+     2584          vlongJson = REPLACE(vlongJson, "<", "&lt;")
+     2585          vlongJson = REPLACE(vlongJson, ">", "&gt;")
+     2586          vlongJson = REPLACE(vlongJson, ':null', ':""')
+     2587          vlongJson = REPLACE(vlongJson, (':' + CHR(91) + CHR(123) + CHR(125) + CHR(93)), ':""')
+     2588          vlongJson = REPLACE(vlongJson, ':~{~}', ':""')
+     2589          vlongJson = REPLACE(vlongJson, '"1":', '"n1":')
+     2590          vlongJson = REPLACE(vlongJson, '"2":', '"n2":')
+     2591          vlongJson = REPLACE(vlongJson, '"3":', '"n3":')
+     2592          vlongJson = REPLACE(vlongJson, '"4":', '"n4":')
+     2593          vlongJson = REPLACE(vlongJson, '"5":', '"n5":')
+     2594          vlongJson = REPLACE(vlongJson, '"6":', '"n6":')
+     2595          vlongJson = REPLACE(vlongJson, '"7":', '"n7":')
+     2596          vlongJson = REPLACE(vlongJson, '"8":', '"n8":')
+     2597          vlongJson = REPLACE(vlongJson, '"9":', '"n9":')
+     2598          vlongJson = REPLACE(vlongJson, '"10":', '"n10":')
+     2599          vlongJson = REPLACE(vlongJson, '"11":', '"n11":')
+     2600          vlongJson = REPLACE(vlongJson, '"12":', '"n12":')
+     2601          vlongJson = REPLACE(vlongJson, '"13":', '"n13":')
+     2602          vlongJson = REPLACE(vlongJson, '"14":', '"n14":')
+     2603          vlongJson = REPLACE(vlongJson, '"15":', '"n15":')
+     2604          vlongJson = REPLACE(vlongJson, '"16":', '"n16":')
+     2605          vlongJson = REPLACE(vlongJson, '"17":', '"n17":')
+     2606          vlongJson = REPLACE(vlongJson, '"18":', '"n18":')
+     2607          vlongJson = REPLACE(vlongJson, '"19":', '"n19":')
+     2608          vlongJson = REPLACE(vlongJson, '"20":', '"n20":')
+     2609          vlongJson = REPLACE(vlongJson, '"21":', '"n21":')
+     2610          .
+     2611       RUN gbl/_tmpfile.p ( "ChkGisMTResCnv", ".txt", OUTPUT vFileResultCnv ) .
+     2612       CREATE tt-file-name.
+     2613       ASSIGN tt-file-name.tmpFileName = vFileResultCnv.
+     2614       dbgPrint("marking.log", SUBSTITUTE("vFileResultCnv &1 ", vFileResultCnv)).
+     2615       COPY-LOB FROM vlongJson TO FILE vFileResultCnv NO-ERROR.
+     2616       IF vlongJson = "" THEN DO:
+     2617          dbgPrint("marking.log", "Не получен ответ от сервиса ").
+     2618          OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2619          PUT STREAM out_data UNFORMATTED
+     2620            CHR(9) "Отсутствует ответ ГИС МТ ".
+     2621          OUTPUT STREAM out_data CLOSE.
+     2622          RETURN 2.
+     2623       END.
+     2624       RUN gbl/_tmpfile.p ( "ChkGisMTResXml", ".xml", OUTPUT vFileResultXml ) .
+     2625       CREATE tt-file-name.
+     2626       ASSIGN tt-file-name.tmpFileName = vFileResultXml.
+     2627       dbgPrint("marking.log", SUBSTITUTE("vFileResultXml &1 ", vFileResultXml)).
+     2628       cmd = SUBSTITUTE ('&1 -file=&2 >&3',
+     2629                         SEARCH("exe/json2xml.exe"),
+     2630                         vFileResultCnv,
+     2631                         vfileresultxml).
+     2632       OS-COMMAND SILENT VALUE (cmd).
+     2633       FILE-INFO:FILE-NAME = SEARCH(vfileresultxml) .
+     2634       IF FILE-INFO:FILE-SIZE = 0
+     2635       THEN DO :
+     2636          dbgPrint("marking.log", "Запрос не выполнен! Ошибка при чтении XML <body>. " + ERROR-STATUS:GET-MESSAGE(1)).
+     2637          OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2638          PUT STREAM out_data UNFORMATTED
+     2639            CHR(9) "Отсутствует ответ ГИС МТ ".
+     2640          OUTPUT STREAM out_data CLOSE.
+     2641          RETURN 2.
+     2642       END .
+     2643       COPY-LOB FROM FILE vfileresultxml TO vlongJson NO-ERROR.
+     2644       vlongJson = "<bodys>" +  vlongJson + "</bodys>".
+     2645       COPY-LOB FROM vlongJson TO FILE vfileresultxml NO-ERROR.
+     2646       vRetOk = DATASET gismt-mark-body:READ-XML("FILE":U, vfileresultxml, "EMPTY":U, ?, ?) NO-ERROR.
+     2647       IF NOT vRetOk OR ERROR-STATUS:ERROR THEN DO:
+     2648          dbgPrint("marking.log", "Запрос не выполнен! Ошибка при чтении XML <body>. " + ERROR-STATUS:GET-MESSAGE(1)).
+     2649          OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2650          PUT STREAM out_data UNFORMATTED
+     2651            CHR(9) "Отсутствует ответ ГИС МТ ".
+     2652          OUTPUT STREAM out_data CLOSE.
+     2653          RETURN 2.
+     2654       END.
+     2655       vRetOk = DATASET gismt-mark-codes:READ-XML("FILE":U, vfileresultxml, "EMPTY":U, ?, ?) NO-ERROR.
+     2656       IF NOT vRetOk OR ERROR-STATUS:ERROR THEN DO:
+     2657          dbgPrint("marking.log", "Запрос не выполнен! Ошибка при чтении XML <codes>.").
+     2658          OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     2659          PUT STREAM out_data UNFORMATTED
+     2660            CHR(9) "Отсутствует ответ ГИС МТ ".
+     2661          OUTPUT STREAM out_data CLOSE.
+     2662          RETURN 2.
+     2663       END.
+     2664       RETURN 0.
+     2665     END METHOD.
+     2666     METHOD PRIVATE CHARACTER ChekAccessMark (
+     2667       p-obj-type  AS CHARACTER,
+     2668       p-obj-code  AS INTEGER,
+     2669       mark AS CHARACTER,
+     2670       mark-short AS CHARACTER
+     2671     ):
+     2672       DEFINE VARIABLE vErrSts AS CHARACTER NO-UNDO.
+     2673       DEFINE VARIABLE vMark AS CHARACTER NO-UNDO.
+     2674       DEFINE VARIABLE vGetGisMt AS INT NO-UNDO.
+     2675       DEFINE VARIABLE vMarkNotNeedCheck AS LOGICAL   NO-UNDO.
+     2676       DEFINE VARIABLE vCheckBlock    AS LOGICAL   NO-UNDO.
+     2677       DEFINE VARIABLE vCheckDate     AS LOGICAL   NO-UNDO.
+     2678       DEFINE VARIABLE vCheckMRC      AS LOGICAL   NO-UNDO.
+     2679       DEFINE VARIABLE vCheckOwner    AS LOGICAL   NO-UNDO.
+     2680       DEFINE VARIABLE vCheckStatusKM AS LOGICAL   NO-UNDO.
+     2681       DEFINE VARIABLE vCheckTracking AS LOGICAL   NO-UNDO.
+     2682       DEFINE VARIABLE vCheck         AS LOGICAL   NO-UNDO.
+     2683       DEFINE VARIABLE vMRC AS DECIMAL NO-UNDO.
+     2684       DEFINE VARIABLE vMrp AS DECIMAL NO-UNDO.
+     2685       DEFINE VARIABLE vMRC_r AS DECIMAL NO-UNDO.
+     2686       DEFINE VARIABLE vMrp_r AS DECIMAL NO-UNDO.
+     2687       DEFINE VARIABLE vExpireDMY  AS CHARACTER  NO-UNDO.
+     2688       DEFINE VARIABLE vExpireTime AS CHARACTER  NO-UNDO.
+     2689       DEFINE VARIABLE vExpireDate AS DATETIME-TZ NO-UNDO.
+     2690       DEFINE VARIABLE vExpireTimeMes AS CHARACTER NO-UNDO.
+     2691       DEFINE BUFFER buf_marking-attr FOR ub.marking-attr.
+     2692       DEFINE BUFFER buf_code FOR ub.code.
+     2693       DelTmpFile(YES).
+     2694       DelTmpFile(NO).
+     2695       IF mark = "" OR mark = "?"
+     2696          THEN RETURN "".
+     2697       ASSIGN
+     2698          vErrSts = ""
+     2699          mCheckSts = 1
+     2700          mTypeMark = ""
+     2701          mCheckGisMT = 0
+     2702          .
+     2703       ChekTypeMarkByDm(mark).
+     2704       IF mTypeMark = "" THEN DO:
+     2705           mCheckSts = 0.
+     2706           RETURN "Не опредлен тип маркировки товара. ".
+     2707       END.
+     2708       dbgPrint("marking.log", SUBSTITUTE("Проверка марки p-obj-type &1 p-obj-code &2 mark &3 mTypeMark &4 mark-short &5",
+     2709                                           p-obj-type,
+     2710                                           p-obj-code,
+     2711                                           mark,
+     2712                                           mTypeMark,
+     2713                                           TRIM(mark-short,CHR(29))
+     2714                                           )).
+     2715       vCheckBlock = GetMarkProp (p-obj-type,
+     2716                                  p-obj-code,
+     2717                                  'checkBlock':U,
+     2718                                  mTypeMark).
+     2719       vCheckDate   = GetMarkProp (p-obj-type,
+     2720                                  p-obj-code,
+     2721                                  'checkDate':U,
+     2722                                  mTypeMark).
+     2723       vCheckMRC    = GetMarkProp (p-obj-type,
+     2724                                  p-obj-code,
+     2725                                  'checkMRC':U,
+     2726                                  mTypeMark).
+     2727       vCheckOwner  = GetMarkProp (p-obj-type,
+     2728                                  p-obj-code,
+     2729                                  'checkOwner':U,
+     2730                                  mTypeMark).
+     2731       vCheckStatusKM = GetMarkProp (p-obj-type,
+     2732                                  p-obj-code,
+     2733                                  'checkStatusKM':U,
+     2734                                  mTypeMark).
+     2735       vCheckTracking  = GetMarkProp (p-obj-type,
+     2736                                  p-obj-code,
+     2737                                  'checkTracking':U,
+     2738                                  mTypeMark).
+     2739       IF  vCheckBlock OR vCheckDate OR vCheckMRC OR vCheckOwner OR vCheckStatusKM
+     2740          THEN vCheck = YES.
+     2741       ELSE vCheck = NO.
+     2742       dbgPrint("marking.log", SUBSTITUTE("vCheckBlock &1 vCheckDate &2 vCheckMRC &3 vCheckOwner &4 vCheckStatusKM &5 vCheckTracking &6",
+     2743                                          vCheckBlock,
+     2744                                          vCheckDate,
+     2745                                          vCheckMRC,
+     2746                                          vCheckOwner,
+     2747                                          vCheckStatusKM,
+     2748                                          vCheckTracking)).
+     2749       IF NOT vCheck THEN RETURN "".
+     2750       FIND FIRST buf_marking-attr NO-LOCK WHERE
+     2751                   buf_marking-attr.attr-code = "notOnlineCheck"
+     2752               AND buf_marking-attr.mark BEGINS trim(mark-short,CHR(29))
+     2753           NO-ERROR.
+     2754       IF AVAILABLE buf_marking-attr
+     2755       THEN vMarkNotNeedCheck = LOGICAL(buf_marking-attr.attr-value) NO-ERROR.
+     2756       ELSE vMarkNotNeedCheck = NO.
+     2757       dbgPrint("marking.log", SUBSTITUTE("Игнорировать он-лайн проверку: &1",vMarkNotNeedCheck)).
+     2758       IF vMarkNotNeedCheck THEN DO:
+     2759          mCheckGisMT = 2.
+     2760          RETURN "".
+     2761       END.
+     2762       vGetGisMt = GetGisMTCheck(p-obj-type,p-obj-code,mark,mark-short).
+     2763       DelTmpFile(NO).
+     2764       IF vGetGisMt = 1 THEN DO:
+     2765          ASSIGN
+     2766             mCheckSts = 2
+     2767             mCheckGisMT = 2
+     2768             .
+     2769          RETURN "".
+     2770       END.
+     2771       IF vGetGisMt <> 0 THEN DO:
+     2772           IF vGetGisMt = 2 THEN
+     2773           DO:
+     2774              vErrSts = FixErrGisMT().
+     2775           END.
+     2776           ELSE IF vGetGisMt = 5000
+     2777           THEN DO:
+     2778               ASSIGN
+     2779                  mCheckSts = 2
+     2780                  vErrSts = ""
+     2781                  .
+     2782           END.
+     2783           ELSE IF vGetGisMt = 203 OR
+     2784                   vGetGisMt = 418
+     2785           THEN DO:
+     2786               SetNoErrGisMT().
+     2787               ASSIGN
+     2788                   mCheckSts = 2
+     2789                   vErrSts = ""
+     2790                   mCheckGisMT = 2
+     2791                   .
+     2792           END.
+     2793           RETURN vErrSts.
+     2794       END.
+     2795       ELSE SetNoErrGisMT().
+     2796       mCheckGisMT = 1.
+     2797       dbgPrint("marking.log", "ttmark-body").
+     2798       FIND FIRST ttmark-body NO-LOCK NO-ERROR.
+     2799       IF AVAIL ttmark-body
+     2800       THEN DO:
+     2801           ASSIGN
+     2802              mReqId        = ttmark-body.reqid
+     2803              mReqTimeStamp = STRING(ttmark-body.reqtimestamp)
+     2804              .
+     2805           IF ttmark-body.code <> 0
+     2806           THEN DO:
+     2807              ASSIGN
+     2808                 mCheckSts = 0
+     2809                 vErrSts = "Онлайн-проверка завершилась с ошибкой. "
+     2810                 .
+     2811               RETURN vErrSts.
+     2812           END.
+     2813       END.
+     2814       ELSE DO:
+     2815           dbgPrint("marking.log", "Произошло аварийное завершение метода проверки марки в ГИС МТ - нет шапки ответа.").
+     2816           ASSIGN
+     2817              mCheckSts = 0
+     2818              vErrSts = "Онлайн-проверка завершилась с ошибкой. "
+     2819              .
+     2820           RETURN vErrSts.
+     2821       END.
+     2822       vMRC = getMRCByDM(mark) * 100 NO-ERROR.
+     2823       IF vMRC = ? THEN vMRC = 0.
+     2824       dbgPrint("marking.log", SUBSTITUTE("МРЦ по марке: &1",vMRC)).
+     2825       dbgPrint("marking.log", "ttmark-check").
+     2826       FIND FIRST ttmark-check NO-LOCK NO-ERROR.
+     2827       IF AVAIL ttmark-check
+     2828       THEN DO:
+     2829         IF ttmark-check.errorCode = 0 OR
+     2830            ttmark-check.errorCode = 10
+     2831            THEN .
+     2832         ELSE DO:
+     2833             ASSIGN
+     2834               vErrSts = "Онлайн-проверка завершилась с ошибкой. "
+     2835               mCheckSts = 0.
+     2836             RETURN vErrSts.
+     2837         END.
+     2838         vMrp = int(ttmark-check.mrp) NO-ERROR.
+     2839         IF vCheck THEN DO:
+     2840            IF ttmark-check.found = FALSE
+     2841            THEN DO:
+     2842               ASSIGN
+     2843                   vErrSts = "Данная марка не зарегистрирована в Честном Знаке. "
+     2844                   mCheckSts = 3.
+     2845               RETURN vErrSts.
+     2846            END.
+     2847            IF  vCheckDate = YES THEN DO:
+     2848               IF ttmark-check.expireDate <> ?
+     2849               THEN DO:
+     2850                   vExpireTimeMes = ENTRY(1,STRING(ttmark-check.expireDate),"+").
+     2851                   vExpireDate = DATETIME-TZ(vExpireTimeMes).
+     2852                   IF vExpireDate < NOW + gismt-BanDate * 60 * 1000
+     2853                   THEN DO:
+     2854                     ASSIGN
+     2855                        vErrSts = "Срок годности товара истек " + string(vExpireDate,"99/99/9999 HH:MM") + ". "
+     2856                        mCheckSts = 0.
+     2857                   END.
+     2858               END.
+     2859               ELSE ASSIGN
+     2860                      vErrSts = ""
+     2861                      mCheckSts = 2.
+     2862            END.
+     2863            IF  vCheckBlock AND ttmark-check.isBlocked = TRUE
+     2864            THEN ASSIGN
+     2865                    vErrSts = vErrSts + "Реализация товара запрещена контролирующими органами. "
+     2866                    mCheckSts = 0.
+     2867            IF  vCheckStatusKM AND
+     2868                    (ttmark-check.utilised = FALSE OR
+     2869                    (ttmark-check.realizable = FALSE AND ttmark-check.grayZone = FALSE) OR
+     2870                    ttmark-check.sold = TRUE OR
+     2871                    ttmark-check.verified = FALSE)
+     2872            THEN ASSIGN
+     2873                    vErrSts = vErrSts + "Марка товара в статусе, запрещающем розничную реализацию. "
+     2874                    mCheckSts = 0.
+     2875            IF vCheckMRC AND
+     2876               vMrp <> 0 AND
+     2877               vMRC <> vMrp
+     2878            THEN
+     2879                 ASSIGN
+     2880                    vMRC_r = IF vMRC <> ? THEN ROUND((vMrc / 100), 2) ELSE 0
+     2881                    vMrp_r = ROUND((vMrp / 100), 2)
+     2882                    vErrSts = vErrSts + "МРЦ на упаковке "
+     2883                              + (IF vMRC = ? THEN "не определена" ELSE TRIM(STRING(vMrc_r,">>>>>>>>>>9.99"), " ") + "р.")
+     2884                              + " не совпадает с МРЦ в Честном Знаке - "
+     2885                              + trim(STRING(vMrp_r,">>>>>>>>>>9.99"), " ") + "р. "
+     2886                    mCheckSts = 0
+     2887                    .
+     2888            IF  vCheckOwner AND
+     2889                ttmark-check.isOwner = FALSE AND
+     2890                ((vCheckTracking AND ttmark-check.isTracking = TRUE) OR
+     2891                 NOT vCheckTracking) AND
+     2892                ttmark-check.grayZone = FALSE
+     2893            THEN ASSIGN
+     2894                    vErrSts = vErrSts + "Общество не является владельцем товара. "
+     2895                    mCheckSts = 0.
+     2896         END.
+     2897       END.
+     2898       ELSE DO:
+     2899           dbgPrint("marking.log", "Произошло аварийное завершение метода проверки марки в ГИС МТ - нет тела ответа.").
+     2900           ASSIGN
+     2901              mCheckSts = 0
+     2902              vErrSts = "Онлайн-проверка завершилась с ошибкой. "
+     2903              .
+     2904           RETURN vErrSts.
+     2905       END.
+     2906       dbgPrint("marking.log", SUBSTITUTE("vErrSts &1 mCheckSts &2", vErrSts, mCheckSts)).
+     2907       RETURN vErrSts.
+     2908     END METHOD.
+     2909     METHOD PRIVATE VOID dbgPrint(
+     2910        iLogName AS CHARACTER,
+     2911        iTxt AS CHARACTER
+     2912       ):
+     2913           DEF VAR vLogName AS CHAR NO-UNDO.
+     2914       IF SESSION:DEBUG-ALERT
+     2915       THEN DO:
+     2916          vLogName = ENTRY(1,iLogName,".") + "-" + replace(STRING(TODAY),"/","-") + "." + entry(2,iLogName,".").
+     2917          OUTPUT stream out_s to value(vLogName) append.
+     2918          CASE iTxt:
+     2919             WHEN "gismt-info" THEN DO:
+     2920                PUT STREAM out_s UNFORMATTED
+     2921                      " AdressPort " gismt-AdressPort SKIP
+     2922                      " DopParam " gismt-DopParam SKIP
+     2923                      " GisAdress " gismt-GisAdress SKIP
+     2924                      " ProxyLogin " gismt-ProxyLogin SKIP
+     2925                      " ProxyPswd " gismt-ProxyPswd SKIP
+     2926                      " MaxTime " gismt-MaxTime SKIP
+     2927                      " RegKey " gismt-RegKey SKIP
+     2928                      " TimeFalStart " gismt-TimeFalStart SKIP
+     2929                      " WaitTime " gismt-WaitTime SKIP
+     2930                      " CrashSituat " gismt-CrashSituat SKIP
+     2931                      " BanDate " gismt-BanDate SKIP
+     2932                      " cdnTurnOn " gismt-cdnTurnOn SKIP
+     2933                      " cdnAdress " gismt-cdnAdress SKIP
+     2934                      " cdnRepeat " gismt-cdnRepeat SKIP
+     2935                      " cdnChange " gismt-cdnChange SKIP
+     2936                      " cdnTimeUpd " gismt-cdnTimeUpd SKIP
+     2937                      " UpdateRequest " gismt-UpdateRequest
+     2938                      " OflineAdress " gismt-OflineAdress SKIP
+     2939                      " OflineAutoriz " gismt-OflineAutoriz SKIP
+     2940                      " OflineDate " gismt-OflineDate
+     2941                      SKIP.
+     2942             END.
+     2943             WHEN "ttmark-body" THEN DO:
+     2944                FOR EACH ttmark-body:
+     2945                   PUT STREAM out_s UNFORMATTED
+     2946                       NOW " ttmark-body: " SKIP
+     2947                       "ttmark-body.code " ttmark-body.code SKIP
+     2948                       "ttmark-body.error " ttmark-body.error-1 SKIP
+     2949                       "ttmark-body.requestid " ttmark-body.requestid SKIP
+     2950                       "ttmark-body.status " ttmark-body.status-1 SKIP
+     2951                       "ttmark-body.timestamp " ttmark-body.timestamp SKIP
+     2952                       "ttmark-body.reqid " ttmark-body.reqid SKIP
+     2953                       "ttmark-body.reqtimestamp " ttmark-body.reqtimestamp
+     2954                       SKIP .
+     2955                END.
+     2956             END.
+     2957             WHEN "ttmark-check" THEN DO:
+     2958                FOR EACH ttmark-check:
+     2959                   PUT STREAM out_s UNFORMATTED
+     2960                        NOW " ttmark-check: " SKIP
+     2961                        "ttmark-check.cis: " ttmark-check.cis SKIP
+     2962                        "tttmark-check.printView: " ttmark-check.printView SKIP
+     2963                        "ttmark-check.gtin: " ttmark-check.gtin           SKIP
+     2964                        "ttmark-check.verified: " ttmark-check.verified   SKIP
+     2965                        "ttmark-check.found: " ttmark-check.found         SKIP
+     2966                        "ttmark-check.realizable: " ttmark-check.realizable  SKIP
+     2967                        "ttmark-check.utilised: " ttmark-check.utilised   SKIP
+     2968                        "ttmark-check.isBlocked: " ttmark-check.isBlocked SKIP
+     2969                        "ttmark-check.productionDate: " ttmark-check.productionDate SKIP
+     2970                        "ttmark-check.isOwner: " ttmark-check.isOwner     SKIP
+     2971                        "ttmark-check.errorCode: " ttmark-check.errorCode SKIP
+     2972                        "ttmark-check.isTracking: " ttmark-check.isTracking   SKIP
+     2973                        "ttmark-check.sold: " ttmark-check.sold           SKIP
+     2974                        "ttmark-check.packageType: " ttmark-check.packageType SKIP
+     2975                        "ttmark-check.producerInn: " ttmark-check.producerInn SKIP
+     2976                        "ttmark-check.grayZone: " ttmark-check.grayZone       SKIP
+     2977                        "ttmark-check.mrp: " ttmark-check.mrp SKIP
+     2978                        "ttmark-check.expireDate: " ttmark-check.expireDate
+     2979                        SKIP.
+     2980                END.
+     2981             END.
+     2982             WHEN "ttlocal-mark" THEN DO:
+     2983                 FOR EACH ttlocal-mark:
+     2984                     PUT STREAM out_s UNFORMATTED
+     2985                        NOW " ttlocal-mark: " SKIP
+     2986                        "ttlocal-mark.reqId: " ttlocal-mark.reqId     SKIP
+     2987                        "ttlocal-mark.reqTimestamp: " ttlocal-mark.reqTimestamp     SKIP
+     2988                        "ttlocal-mark.inst: " ttlocal-mark.inst SKIP
+     2989                        "ttlocal-mark.version: " ttlocal-mark.version SKIP
+     2990                        "ttlocal-mark.description: " ttlocal-mark.description       SKIP
+     2991                        "ttlocal-mark.code: " ttlocal-mark.code       SKIP
+     2992                        "ttlocal-mark.errorCode " ttlocal-mark.errorCode SKIP
+     2993                        .
+     2994                 END.
+     2995                 FOR EACH ttlocal-mark-code:
+     2996                     PUT STREAM out_s UNFORMATTED
+     2997                        NOW " ttlocal-mark-code " SKIP
+     2998                        "ttlocal-mark-code.sold: " ttlocal-mark-code.sold     SKIP
+     2999                        "ttlocal-mark-code.isBlocked: " ttlocal-mark-code.isBlocked     SKIP
+     3000                        "ttlocal-mark-code.gtin: " ttlocal-mark-code.gtin     SKIP
+     3001                        "ttlocal-mark-code.cis: " ttlocal-mark-code.cis       SKIP
+     3002                        "ttlocal-mark-code.mrp: " ttlocal-mark-code.mrp       SKIP
+     3003                        .
+     3004                 END.
+     3005             END.
+     3006             OTHERWISE
+     3007                PUT STREAM out_s UNFORMATTED NOW " " iTxt SKIP.
+     3008          END CASE.
+     3009          OUTPUT stream out_s close.
+     3010       END.
+     3011       RETURN.
+     3012     END METHOD.
+     3013     METHOD PRIVATE CHARACTER GetCDNAdress ():
+     3014         DEF BUFFER buf_code FOR ub.code.
+     3015         DEF VAR vAddr AS CHAR NO-UNDO.
+     3016         DEF VAR vTimeResp AS INT NO-UNDO.
+     3017         DEF VAR vTimeNow AS DATETIME-TZ NO-UNDO.
+     3018         ASSIGN
+     3019            vTimeNow = NOW
+     3020            vTimeResp = 0
+     3021            .
+     3022         FOR EACH buf_code NO-LOCK WHERE buf_code.parent = "CDN_GisMt":
+     3023             IF buf_code.code <> "CDN_Upd" THEN DO:
+     3024                 dbgPrint("marking.log", SUBSTITUTE("Площадка &1 Время отклика &2 Время блокировки &3 Текущее время &4 ",
+     3025                                                    buf_code.code,
+     3026                                                    buf_code.codeval,
+     3027                                                    buf_code.misc2,
+     3028                                                    vTimeNow)).
+     3029                 IF buf_code.misc2 = ""
+     3030                 THEN DO:
+     3031                     IF vTimeResp = 0 OR
+     3032                        vTimeResp = ? OR
+     3033                        vTimeResp > int(buf_code.codeval)
+     3034                     THEN
+     3035                        ASSIGN
+     3036                           vAddr = buf_code.code
+     3037                           vTimeResp = int(buf_code.codeval) no-error.
+     3038                 END.
+     3039             END.
+     3040             ELSE dbgPrint("marking.log", SUBSTITUTE("Идет процесс обновления CDN площадок, время начала &1 ",buf_code.codeval)).
+     3041         END.
+     3042         IF vAddr <> "" THEN
+     3043            dbgPrint("marking.log", SUBSTITUTE("Выбрали площадку &1 время отклика &2 ",vAddr,vTimeResp)).
+     3044         ELSE dbgPrint("marking.log", "Не удалось подобрать площадку.").
+     3045         RETURN vAddr.
+     3046     END METHOD.
+     3047     METHOD PRIVATE LOGICAL SetCDNAdressErr (
+     3048         iCdnAdr AS CHARACTER):
+     3049         DEF BUFFER buf_code FOR ub.code.
+     3050         DEF VAR vTimeNow AS DATETIME NO-UNDO.
+     3051         DEF VAR vOk AS LOG NO-UNDO.
+     3052         setsdn:
+     3053         DO TRANSACTION ON ERROR UNDO, RETRY setsdn:
+     3054             vTimeNow = NOW.
+     3055             FIND FIRST buf_code WHERE
+     3056                        buf_code.parent = "CDN_GisMt"
+     3057                    AND buf_code.code = iCdnAdr
+     3058                    EXCLUSIVE-LOCK NO-WAIT NO-ERROR.
+     3059             IF AVAIL buf_code THEN  DO:
+     3060                buf_code.misc2 = STRING(vTimeNow + 15000 * 60).
+     3061                RELEASE buf_code NO-ERROR.
+     3062                IF ERROR-STATUS:ERROR THEN vOk = NO.
+     3063                ELSE vOk = YES.
+     3064             END.
+     3065             ELSE IF LOCKED buf_code THEN
+     3066             DO:
+     3067                vOk = NO.
+     3068                dbgPrint("marking.log", SUBSTITUTE("Заблокирована запись установки блокировки площадки &1", iCdnAdr)).
+     3069             END.
+     3070             ELSE vOk = NO.
+     3071             dbgPrint("marking.log", SUBSTITUTE("Установка площадке &1 время разблокировки &2 успешно &3 &4",
+     3072                                                iCdnAdr, (vTimeNow + 15000 * 60), vOk, ERROR-STATUS:GET-MESSAGE(1))).
+     3073         END.
+     3074         IF RETRY THEN DO:
+     3075             dbgPrint("marking.log", SUBSTITUTE("Ошибка блокировки площадки &1", iCdnAdr)).
+     3076         END.
+     3077         RETURN vOk.
+     3078     END METHOD.
+     3079     METHOD PUBLIC INTEGER CheckCdnNeedUpd ():
+     3080         DEF BUFFER buf_code FOR ub.code.
+     3081         DEF VAR vAddr AS CHAR NO-UNDO.
+     3082         DEF VAR vNeedUpd AS LOG NO-UNDO.
+     3083         DEF VAR vNeedTimeUpd AS LOG NO-UNDO.
+     3084         DEF VAR vReturnValue AS INTEGER NO-UNDO.
+     3085         DEF VAR vAllBlock AS LOG NO-UNDO.
+     3086         DEF VAR vTimeNow AS DATETIME-TZ NO-UNDO.
+     3087         DEF VAR vTimeUpd AS DATETIME-TZ NO-UNDO.
+     3088         DEF VAR vTimeUnbl AS DATETIME-TZ NO-UNDO.
+     3089         ASSIGN
+     3090            vTimeNow = NOW
+     3091            vTimeUpd = ?
+     3092            .
+     3093         vAllBlock = YES.
+     3094         block_code:
+     3095         FOR EACH buf_code NO-LOCK WHERE buf_code.parent = "CDN_GisMt":
+     3096             vTimeUpd = DATETIME-TZ(buf_code.misc1) NO-ERROR.
+     3097             IF buf_code.misc2 <> "" THEN DO:
+     3098                vTimeUnbl = DATETIME-TZ(buf_code.misc2) NO-ERROR.
+     3099                IF vTimeUnbl < vTimeNow THEN vNeedTimeUpd = YES.
+     3100                dbgPrint("marking.log", SUBSTITUTE("Площадка &1 заблокирована &2, требует обновления &3",
+     3101                                                     buf_code.code,
+     3102                                                     vTimeUnbl,
+     3103                                                     vTimeUnbl < vTimeNow)
+     3104                        ).
+     3105             END.
+     3106             IF buf_code.misc2 = ""
+     3107             THEN DO:
+     3108                vAllBlock = NO.
+     3109             END.
+     3110         END.
+     3111         IF vAllBlock OR
+     3112            (vTimeUpd = ? OR
+     3113            (vTimeUpd <> ? AND
+     3114             datetime-tz(vTimeUpd) < vTimeNow AND
+     3115             (vTimeNow - datetime-tz(vTimeUpd)) >= gismt-cdnTimeUpd * 3600 * 1000))
+     3116         THEN DO:
+     3117            FIND FIRST buf_code WHERE
+     3118                     buf_code.parent = "CDN_GisMt"
+     3119                 AND buf_code.code = "CDN_Upd"
+     3120              NO-LOCK NO-ERROR.
+     3121            IF NOT AVAIL buf_code
+     3122            THEN DO:
+     3123               dbgPrint("marking.log", SUBSTITUTE("Обновляем список площадок, все заблокированы &1 время посл обновления &2 Частота обновления (ч) &3 ",
+     3124                                                 vAllBlock, vTimeUpd, gismt-cdnTimeUpd )).
+     3125               vNeedUpd = YES.
+     3126            END.
+     3127            ELSE IF DATETIME-TZ(buf_code.codeval) < (NOW - 20 * 60000) THEN DO:
+     3128               dbgPrint("marking.log", SUBSTITUTE("Обновляем список площадок, флаг обновления был установлен &1",
+     3129                                                   buf_code.codeval )).
+     3130               vNeedUpd = YES.
+     3131            END.
+     3132            ELSE dbgPrint("marking.log", SUBSTITUTE("Площадки не обновляем, идет обновление &1 ",  buf_code.codeval)).
+     3133         END.
+     3134         ELSE IF vNeedTimeUpd THEN DO:
+     3135            FIND FIRST buf_code WHERE
+     3136                     buf_code.parent = "CDN_GisMt"
+     3137                 AND buf_code.code = "CDN_Upd"
+     3138              NO-LOCK NO-ERROR.
+     3139            IF AVAIL buf_code
+     3140            THEN DO:
+     3141                vNeedTimeUpd = NO.
+     3142                dbgPrint("marking.log", SUBSTITUTE("Заблокированную площадку не обновляем, идет обновление &1 ",  buf_code.codeval)).
+     3143            END.
+     3144            ELSE dbgPrint("marking.log", SUBSTITUTE("Обновляем заблокированную площадку, 15 минут блокировки истекли в &1",
+     3145                                                 vTimeUpd )).
+     3146         END.
+     3147         ELSE
+     3148            dbgPrint("marking.log", SUBSTITUTE("Площадки не обновляем. Все заблокированы? &1 Время последнего обновления &2 Частота обновления (ч) &3 Заблокированные площадки &4",
+     3149                                                 vAllBlock, vTimeUpd, gismt-cdnTimeUpd, vNeedTimeUpd )).
+     3150         IF vNeedUpd THEN vReturnValue = 1.
+     3151         ELSE IF vNeedTimeUpd then vReturnValue = 2.
+     3152         ELSE vReturnValue = 0.
+     3153         dbgPrint("marking.log", SUBSTITUTE("Возвращаем значение &1 об обновлении площадок",
+     3154                                            vReturnValue )).
+     3155         RETURN vReturnValue.
+     3156     END METHOD.
+     3157     METHOD PRIVATE INTEGER RunCurlGisMT (
+     3158        vGisAdress AS CHARACTER,
+     3159        vDataMark AS CHARACTER,
+     3160        vDataMarkLM AS CHARACTER,
+     3161        CmdParamProxy AS CHARACTER,
+     3162        vFileResult AS CHARACTER,
+     3163        vFileResultErr AS CHARACTER,
+     3164        vFileBat AS CHARACTER,
+     3165        vFileResOf AS CHARACTER,
+     3166        vFileResOfErr AS CHARACTER,
+     3167        vFileBatOf AS CHARACTER
+     3168        ):
+     3169       DEFINE VARIABLE vBefCurl AS DATETIME-TZ NO-UNDO.
+     3170       DEFINE VARIABLE vAftCurl AS DATETIME-TZ NO-UNDO.
+     3171       DEFINE VARIABLE vpid     AS INTEGER     NO-UNDO.
+     3172       DEFINE VARIABLE vTimePause AS INTEGER   NO-UNDO.
+     3173       DEFINE VARIABLE vRetVal AS INTEGER   NO-UNDO.
+     3174       DEFINE VARIABLE cmd AS CHARACTER   NO-UNDO.
+     3175       DEFINE VARIABLE vlongJson AS LONGCHAR NO-UNDO.
+     3176       DEFINE VARIABLE vlongJson2 AS LONGCHAR NO-UNDO.
+     3177       DEFINE VARIABLE vCh AS CHARACTER NO-UNDO.
+     3178       DEFINE VARIABLE vNumCode AS INTEGER NO-UNDO.
+     3179       DEFINE VARIABLE vNumCode2 AS INTEGER NO-UNDO.
+     3180       DEFINE VARIABLE vcmdof AS CHARACTER   NO-UNDO.
+     3181       DEFINE VARIABLE vpidof AS INTEGER     NO-UNDO.
+     3182       vRetVal = -1.
+     3183       cmd = SUBSTITUTE ('&1 &8 --connect-timeout &9 --max-time &9 -X POST -H "Content-Type: application/json" -H &5 &6 --data @&4 &3 >&2 --stderr &7',
+     3184                         SEARCH ("exe/curl.exe"),
+     3185                         vFileResult,
+     3186                         QUOTER(vGisAdress),
+     3187                         searchfile(vDataMark),
+     3188                         QUOTER("X-api-Key: " + gismt-RegKey),
+     3189                         CmdParamProxy,
+     3190                         vFileResultErr,
+     3191                         gismt-DopParam,
+     3192                         TRIM(REPLACE(STRING(gismt-WaitTime + gismt-WaitTimePlus, "zzzz9.99999"),".",","),"")).
+     3193       dbgPrint("marking.log", "cmd: " + cmd).
+     3194       vBefCurl = NOW.
+     3195       vpid = runProcFile(cmd, vFileBat).
+     3196       IF vFileBatOf <> "" THEN DO:
+     3197           vcmdof = SUBSTITUTE ('&1 --connect-timeout &6 --max-time &6 -X POST -H "Accept: application/json" -H &2 --data @&7 &3 >&4 --stderr &5',
+     3198                             SEARCH ("exe/curl.exe"),
+     3199                             QUOTER("Authorization: Basic " + gismt-OflineAutoriz),
+     3200                             QUOTER(gismt-OflineAdress + "/cis/outCheck"),
+     3201                             vFileResOf,
+     3202                             vFileResOfErr,
+     3203                             TRIM(REPLACE(STRING(gismt-WaitTime, "zzzz9.99999"),".",","),""),
+     3204                             searchfile(vDataMarkLM)).
+     3205           dbgPrint("marking.log", "vcmdof: " + vcmdof).
+     3206           vpidof = runProcFile(vcmdof, vFileBatOf).
+     3207       END.
+     3208       block_wait:
+     3209       DO WHILE TRUE:
+     3210           IF searchFile(vfileresult) <> ? THEN DO:
+     3211               FILE-INFO:FILE-NAME = searchFile(vfileresult).
+     3212               IF FILE-INFO:FILE-SIZE <> 0 THEN DO:
+     3213                  COPY-LOB FROM FILE vFileResult TO vlongJson NO-ERROR.
+     3214                  IF (vlongJson BEGINS "<html>" AND
+     3215                      r-index(vlongJson,"</html>") > 0)
+     3216                     OR
+     3217                     (R-INDEX(vlongJson,"reqTimestamp") > 0 AND
+     3218                      r-index(SUBSTRING(vlongJson,R-INDEX(vlongJson,"reqTimestamp")),"}") > 0)
+     3219                     OR r-index(vlongJson,'"codes":[]}') > 0
+     3220                  THEN DO:
+     3221                      dbgPrint("marking.log", SUBSTITUTE("Сформирован файл-ответ &1", vfileresult)).
+     3222                      LEAVE block_wait.
+     3223                  END.
+     3224               END.
+     3225           END.
+     3226           IF vBefCurl + Int((gismt-WaitTime + gismt-WaitTimePlus) * 1000) < NOW THEN DO:
+     3227              dbgPrint("marking.log", "Время ожидания работы curl истекло").
+     3228              LEAVE block_wait.
+     3229           END.
+     3230           vTimePause = NOW - (vBefCurl + Int((gismt-WaitTime + gismt-WaitTimePlus) * 1000)) + 10.
+     3231           IF vTimePause < -10 THEN
+     3232              RUN gbl/pause.p(10).
+     3233           ELSE IF vTimePause < 0 AND vTimePause > -10
+     3234           THEN
+     3235              RUN gbl/pause.p(0 - vTimePause).
+     3236       END.
+     3237       vAftCurl = NOW.
+     3238       dbgPrint("marking.log", SUBSTITUTE("Время работы curl: Начало &1 Окончание &2 Всего (мс) &3  ", vBefCurl, vAftCurl, vAftCurl - vBefCurl)).
+     3239       vRetVal = ChkCurlGisMT (vlongJson).
+     3240       RETURN vRetVal.
+     3241     END METHOD.
+     3242     METHOD PRIVATE INTEGER ChkCurlGisMT (
+     3243       ilongJson AS LONGCHAR
+     3244       ):
+     3245       DEFINE VARIABLE vRetVal AS INTEGER   NO-UNDO.
+     3246       DEFINE VARIABLE vlongJson2 AS LONGCHAR NO-UNDO.
+     3247       DEFINE VARIABLE vCh AS CHARACTER NO-UNDO.
+     3248       DEFINE VARIABLE vNumCode AS INTEGER NO-UNDO.
+     3249       DEFINE VARIABLE vNumCode2 AS INTEGER NO-UNDO.
+     3250       vRetVal = -1.
+     3251       IF ilongJson BEGINS "<html>" AND index(ilongJson,"<title>") > 0 THEN
+     3252          vRetVal =  int(SUBSTRING(iLongJson, INDEX(iLongJson,"<title>") + 7,3)) NO-ERROR.
+     3253       ELSE IF INDEX(ilongJson,'"code":') > 0 THEN DO:
+     3254          vNumCode = INDEX(iLongJson,'"code":') + 7.
+     3255          vlongJson2 = SUBSTRING(iLongJson, vNumCode).
+     3256          vNumCode2 = INDEX(vLongJson2,",") - 1.
+     3257          vCh = STRING(SUBSTRING(iLongJson, vNumCode, vNumCode2)).
+     3258          vRetVal  = int(vCh).
+     3259       END.
+     3260       RETURN vRetVal.
+     3261     END METHOD.
+     3262     METHOD PRIVATE CHARACTER ChekLocalMark (
+     3263       mark-short AS CHARACTER
+     3264     ):
+     3265        DEFINE VARIABLE vFileResult  AS CHARACTER   NO-UNDO.
+     3266        DEFINE VARIABLE vFileLog     AS CHARACTER   NO-UNDO.
+     3267        DEFINE VARIABLE vlongJson    AS LONGCHAR NO-UNDO.
+     3268        DEFINE VARIABLE hDS          AS HANDLE NO-UNDO.
+     3269        DEFINE VARIABLE vFileResJson AS CHARACTER   NO-UNDO.
+     3270        DEFINE VARIABLE vRetOk       AS LOGICAL NO-UNDO.
+     3271        DEFINE VARIABLE vErrSts      AS CHARACTER   NO-UNDO.
+     3272        DEFINE VARIABLE vChkNotSell  AS LOG       NO-UNDO.
+     3273        DEFINE VARIABLE vErrTxt      AS CHARACTER NO-UNDO.
+     3274        ASSIGN
+     3275           vChkNotSell = NO
+     3276           vFileLog = "GisMtReq-" + replace(STRING(TODAY),"/","-") +  ".log"
+     3277           vErrTxt = "Ошибка при проверке товара в локальном модуле Честный знак. Товар не добавлен в чек. Сообщите управляющему/старшему смены. "
+     3278           mCheckStsOff = 0
+     3279           .
+     3280        FIND FIRST tt-file-name WHERE tt-file-name.ofline = YES NO-ERROR.
+     3281        IF AVAIL tt-file-name
+     3282           AND searchFile(tt-file-name.tmpFileName) <> ?
+     3283        THEN  DO:
+     3284           dbgPrint("marking.log", SUBSTITUTE("Файл офлайн-проверки &1 ", tt-file-name.tmpFileName)).
+     3285           vFileResult = searchFile(tt-file-name.tmpFileName).
+     3286           COPY-LOB FROM FILE vFileResult TO vlongJson NO-ERROR.
+     3287           hDS = DATASET gismt-local-mark:HANDLE.
+     3288           vRetOk  = hDS:read-json("longchar":U, vlongJson) NO-ERROR.
+     3289           DATASET gismt-local-mark:WRITE-JSON("FILE":U, vFileResJson) NO-ERROR.
+     3290           dbgPrint("marking.log", "ttlocal-mark").
+     3291           FIND FIRST ttlocal-mark NO-ERROR.
+     3292           IF AVAIL ttlocal-mark THEN DO:
+     3293               FIND FIRST ttlocal-mark-code NO-ERROR.
+     3294               ASSIGN
+     3295                  mReqId = STRING(ttlocal-mark.ReqId)
+     3296                  mReqTimestamp = STRING(ttlocal-mark.ReqTimestamp)
+     3297                  mInst = ttlocal-mark.inst
+     3298                  mVersion = ttlocal-mark.version
+     3299                  .
+     3300              IF ttlocal-mark.errorCode > 0 THEN DO:
+     3301                 ASSIGN
+     3302                    mCheckSts = 0
+     3303                    mCheckStsOff = 3
+     3304                    vErrSts = vErrTxt.
+     3305                 dbgPrint("marking.log", SUBSTITUTE("Ошибка проверки КИ в ЛМ ЧЗ. Ошибка errorCode &1 reason &2", ttlocal-mark.errorCode, ttlocal-mark.reason)).
+     3306              END.
+     3307              ELSE IF ttlocal-mark.code <> 0 THEN DO:
+     3308                 ASSIGN
+     3309                    mCheckSts = 0
+     3310                    mCheckStsOff = 3
+     3311                    vErrSts = vErrTxt.
+     3312                 dbgPrint("marking.log", SUBSTITUTE("Ошибка проверки КИ в ЛМ ЧЗ. Ошибка Code &1 Описание &2", ttlocal-mark.code, ttlocal-mark.description)).
+     3313              END.
+     3314              IF mReqId = "" OR
+     3315                 mReqTimestamp = "" OR
+     3316                 mInst = "" OR
+     3317                 mVersion = ""
+     3318              THEN DO:
+     3319                 ASSIGN
+     3320                    mCheckSts = 0
+     3321                    mCheckStsOff = 3
+     3322                    vErrSts = vErrTxt.
+     3323                 dbgPrint("marking.log",
+     3324                          SUBSTITUTE("Ошибка проверки КИ в ЛМ ЧЗ. Не определился один из обязательных параметров: ReqId &1 ReqTimestamp &2 Inst &3 Version &4 ",
+     3325                                     mReqId, mReqTimestamp, mInst, mVersion)).
+     3326              END.
+     3327              ELSE IF NOT AVAIL ttlocal-mark-code THEN DO:
+     3328                 ASSIGN
+     3329                    mCheckSts = 0
+     3330                    mCheckStsOff = 3
+     3331                    vErrSts = vErrTxt.
+     3332                 dbgPrint("marking.log", "Ошибка проверки КИ в ЛМ ЧЗ. Не удалось разобрать секцию codes").
+     3333              END.
+     3334              ELSE DO:
+     3335                  IF ttlocal-mark-code.isBlocked THEN
+     3336                  DO:
+     3337                      ASSIGN
+     3338                         vChkNotSell = YES
+     3339                         mCheckStsOff = 0
+     3340                         mCheckSts = 0
+     3341                         .
+     3342                      dbgPrint("marking.log", "КИ в ЛМ ЧЗ помечена как запрещенная к продаже.").
+     3343                      vErrSts = "Реализация товара запрещена контролирующими органами. Снимите с продажи и передайте товар управляющему/старшему смены. ".
+     3344                  END.
+     3345                  ELSE DO:
+     3346                     ASSIGN
+     3347                        mCheckSts = 2
+     3348                        mCheckStsOff = 1
+     3349                        vErrSts = "".
+     3350                     dbgPrint("marking.log", "Проверка в ЛМ ЧЗ прошла успешно.").
+     3351                  END.
+     3352              END.
+     3353           END.
+     3354           ELSE DO:
+     3355               ASSIGN
+     3356                  mCheckSts = 0
+     3357                  mCheckStsOff = 3
+     3358                  vErrSts = vErrTxt.
+     3359               dbgPrint("marking.log", "Ошибка проверки КИ в ЛМ ЧЗ.").
+     3360           END.
+     3361           OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     3362           PUT STREAM out_data UNFORMATTED
+     3363                NOW CHR(9) .
+     3364           OUTPUT STREAM out_data CLOSE.
+     3365           if vlongJson <> "" then
+     3366           COPY-LOB FROM vlongJson TO FILE vFileLog APPEND NO-ERROR.
+     3367           else do:
+     3368               OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     3369               PUT STREAM out_data UNFORMATTED
+     3370                   "Отсутствует ответ ЛМ ЧЗ".
+     3371               OUTPUT STREAM out_data CLOSE.
+     3372           end.
+     3373        END.
+     3374        ELSE DO:
+     3375           ASSIGN
+     3376              mCheckSts = 0
+     3377              mCheckStsOff = 3
+     3378              vErrSts = vErrTxt.
+     3379           dbgPrint("marking.log", "Отсутствует файл офлайн проверки в ЛМ ЧЗ.").
+     3380           OUTPUT STREAM out_data TO value(vFileLog) APPEND.
+     3381           PUT STREAM out_data UNFORMATTED
+     3382                NOW CHR(9) "Отсутствует ответ ЛМ ЧЗ".
+     3383           OUTPUT STREAM out_data CLOSE.
+     3384        END.
+     3385        IF mCheckSts = 0 AND NOT vChkNotSell
+     3386        AND (TODAY < gismt-OflineDate
+     3387             OR mCheckGisMT = 2)
+     3388        THEN  do:
+     3389            ASSIGN
+     3390               mCheckSts = 2
+     3391               mCheckStsOff = 2
+     3392               vErrSts = "".
+     3393            dbgPrint("marking.log", SUBSTITUTE("Разрешаем продавать при отсутствии ответа от ЛМ ЧЗ. mCheckSts &4 vChkNotSell &1 gismt-OflineDate &2 mCheckGisMT &3 mCheckStsOff &5",
+     3394                                               vChkNotSell, gismt-OflineDate, mCheckGisMT, mCheckSts, mCheckStsOff)).
+     3395        end.
+     3396        else do:
+     3397            IF mCheckSts = 0 then
+     3398               dbgPrint("marking.log", SUBSTITUTE("Не разрешаем продавать. mCheckSts &4 vChkNotSell &1 gismt-OflineDate &2 mCheckGisMT &3 mCheckStsOff &5",
+     3399                                                  vChkNotSell, gismt-OflineDate, mCheckGisMT, mCheckSts, mCheckStsOff)).
+     3400            else
+     3401               dbgPrint("marking.log", SUBSTITUTE("Разрешаем продавать. mCheckSts &4 vChkNotSell &1 gismt-OflineDate &2 mCheckGisMT &3 mCheckStsOff &5",
+     3402                                                  vChkNotSell, gismt-OflineDate, mCheckGisMT, mCheckSts, mCheckStsOff)).
+     3403        end.
+     3404        RETURN vErrSts.
+     3405     END.
+     3406     METHOD PRIVATE INTEGER GetResLocalMark (
+     3407       vDataMarkLM AS CHARACTER
+     3408     ):
+     3409       DEFINE VARIABLE vMarkShort AS CHARACTER NO-UNDO.
+     3410       DEFINE VARIABLE vFileResOf AS CHARACTER NO-UNDO.
+     3411       DEFINE VARIABLE vFileResOfErr AS CHARACTER NO-UNDO.
+     3412       DEFINE VARIABLE vFileBatOf AS CHARACTER NO-UNDO.
+     3413       DEFINE VARIABLE vBefCurl AS DATETIME-TZ NO-UNDO.
+     3414       DEFINE VARIABLE vAftCurl AS DATETIME-TZ NO-UNDO.
+     3415       DEFINE VARIABLE vpid     AS INTEGER     NO-UNDO.
+     3416       DEFINE VARIABLE vTimePause AS INTEGER   NO-UNDO.
+     3417       DEFINE VARIABLE vRetVal AS INTEGER   NO-UNDO.
+     3418       DEFINE VARIABLE cmd AS CHARACTER   NO-UNDO.
+     3419       DEFINE VARIABLE vlongJson AS LONGCHAR NO-UNDO.
+     3420       DEFINE VARIABLE vlongJson2 AS LONGCHAR NO-UNDO.
+     3421       DEFINE VARIABLE vCh AS CHARACTER NO-UNDO.
+     3422       DEFINE VARIABLE vNumCode AS INTEGER NO-UNDO.
+     3423       DEFINE VARIABLE vNumCode2 AS INTEGER NO-UNDO.
+     3424       DEFINE VARIABLE vcmdof AS CHARACTER   NO-UNDO.
+     3425       DEFINE VARIABLE vpidof AS INTEGER     NO-UNDO.
+     3426       RUN gbl/_tmpfile.p ( "ChkLMRes", ".txt", OUTPUT vFileResOf ) .
+     3427       CREATE tt-file-name.
+     3428       ASSIGN tt-file-name.tmpFileName = vFileResOf
+     3429              tt-file-name.ofline = YES.
+     3430       RUN gbl/_tmpfile.p ( "ChkLMResErr", ".txt", OUTPUT vFileResOfErr ) .
+     3431       CREATE tt-file-name.
+     3432       ASSIGN tt-file-name.tmpFileName = vFileResOfErr.
+     3433       RUN gbl/_tmpfile.p ( "ChkLM", ".bat", OUTPUT vFileBatOf ) .
+     3434       CREATE tt-file-name.
+     3435       ASSIGN tt-file-name.tmpFileName = vFileBatOf.
+     3436       dbgPrint("marking.log", SUBSTITUTE("vFileResOf &1 ", vFileResOf)).
+     3437       dbgPrint("marking.log", SUBSTITUTE("vFileResOfErr &1 ", vFileResOfErr)).
+     3438       dbgPrint("marking.log", SUBSTITUTE("vFileBatOf &1 ", vFileBatOf)).
+     3439       vcmdof = SUBSTITUTE ('&1 --connect-timeout &6 --max-time &6 -X POST -H "Accept: application/json" -H &2 --data @&7 &3 >&4 --stderr &5',
+     3440                             SEARCH ("exe/curl.exe"),
+     3441                             QUOTER("Authorization: Basic " + gismt-OflineAutoriz),
+     3442                             QUOTER(gismt-OflineAdress + "/cis/outCheck"),
+     3443                             vFileResOf,
+     3444                             vFileResOfErr,
+     3445                             TRIM(REPLACE(STRING(gismt-WaitTime, "zzzz9.99999"),".",","),""),
+     3446                             searchfile(vDataMarkLM)).
+     3447       dbgPrint("marking.log", "vcmdof: " + vcmdof).
+     3448       vBefCurl = NOW.
+     3449       vpidof = runProcFile(vcmdof, vFileBatOf).
+     3450       block_wait:
+     3451       DO WHILE TRUE:
+     3452           IF searchFile(vfileresOf) <> ? THEN DO:
+     3453               FILE-INFO:FILE-NAME = searchFile(vfileresOf).
+     3454               IF FILE-INFO:FILE-SIZE <> 0 THEN DO:
+     3455                  COPY-LOB FROM FILE vFileResOf TO vlongJson NO-ERROR.
+     3456                  IF (vlongJson BEGINS "<html>" AND
+     3457                      r-index(vlongJson,"</html>") > 0)
+     3458                     OR
+     3459                     (R-INDEX(vlongJson,"reqTimestamp") > 0 AND
+     3460                      r-index(SUBSTRING(vlongJson,R-INDEX(vlongJson,"reqTimestamp")),"}") > 0)
+     3461                     OR r-index(vlongJson,'"codes":[]}') > 0
+     3462                  THEN DO:
+     3463                      dbgPrint("marking.log", SUBSTITUTE("Сформирован файл-ответ от ЛМ ЧЗ &1", vfileresOf)).
+     3464                      LEAVE block_wait.
+     3465                  END.
+     3466               END.
+     3467           END.
+     3468           IF vBefCurl + Int(gismt-WaitTime * 1000) < NOW THEN DO:
+     3469              dbgPrint("marking.log", "Время ожидания работы curl истекло").
+     3470              LEAVE block_wait.
+     3471           END.
+     3472           vTimePause = NOW - (vBefCurl + Int(gismt-WaitTime * 1000)) + 10.
+     3473           IF vTimePause < -10 THEN
+     3474              RUN gbl/pause.p(10).
+     3475           ELSE IF vTimePause < 0 AND vTimePause > -10
+     3476           THEN
+     3477              RUN gbl/pause.p(0 - vTimePause).
+     3478       END.
+     3479       vAftCurl = NOW.
+     3480       dbgPrint("marking.log", SUBSTITUTE("Время работы curl: Начало &1 Окончание &2 Всего (мс) &3  ", vBefCurl, vAftCurl, vAftCurl - vBefCurl)).
+     3481       RETURN 1.
+     3482    END.
+     3483     METHOD PRIVATE VOID DelTmpFile(
+     3484         iOfline AS LOGICAL
+     3485         ):
+     3486         FOR EACH tt-file-name WHERE tt-file-name.ofline = iOfline:
+     3487             IF NOT SESSION:DEBUG-ALERT
+     3488             THEN DO:
+     3489                IF searchFile(tt-file-name.tmpFileName) <> ? THEN DO:
+     3490                    OS-DELETE silent value(tt-file-name.tmpFileName).
+     3491                END.
+     3492                IF searchFile(tt-file-name.tmpFileName) = ? THEN
+     3493                DELETE tt-file-name.
+     3494             END.
+     3495             ELSE DELETE tt-file-name.
+     3496         END.
+     3497     END METHOD.
+     3498     METHOD PUBLIC CHARACTER percentCoding(decode-str AS CHAR):
+     3499       DEFINE VARIABLE ii AS INTEGER NO-UNDO.
+     3500       DEFINE VARIABLE encode-str AS CHARACTER NO-UNDO.
+     3501       DEFINE VARIABLE vsimb  AS CHARACTER NO-UNDO.
+     3502       DEFINE VARIABLE spec-str  AS CHARACTER INIT "~"!#$%&'()*+,-./:;<=>?@[\]^" NO-UNDO.
+     3503       DEFINE VARIABLE vInd AS INTEGER NO-UNDO.
+     3504       encode-str = "".
+     3505       DO ii = 1 TO LENGTH (decode-str):
+     3506         vsimb = SUBSTRING(decode-str,ii,1).
+     3507         vInd = INDEX(spec-str,vsimb).
+     3508         encode-str = encode-str + (IF vInd = 0 THEN vsimb ELSE ("%%" + hexencode(vsimb))).
+     3509       END.
+     3510       RETURN encode-str.
+     3511     END METHOD.
+     3512     METHOD PUBLIC CHARACTER hexencode(decode-chr AS CHAR):
+     3513       DEFINE VARIABLE vRaw       AS RAW NO-UNDO.
+     3514       DEFINE VARIABLE encode-chr AS CHARACTER NO-UNDO.
+     3515       LENGTH(vRaw) = 1.
+     3516       put-string(vRaw, 1, 1) = decode-chr.
+     3517       encode-chr  = HEX-ENCODE(vRaw).
+     3518       LENGTH(vRaw) = 0.
+     3519       RETURN encode-chr.
+     3520     END METHOD.
+     3521     define variable vMsg as character no-undo.
+     3522     define frame fMsg
+     3523       vMsg format "x(72)" no-label skip
+     3524       with view-as dialog-box side-labels three-d
+     3525     .
+     3526     METHOD PUBLIC INTEGER checkScanMark (
+     3527       iObjCode AS INTEGER,
+     3528       iMark AS CHARACTER,
+     3529       iMarkShort AS CHARACTER,
+     3530       iRunOffLine AS LOGICAL,
+     3531       OUTPUT oRunedOffLine AS LOGICAL
+     3532     ):
+     3533       DEFINE VARIABLE vAccMarkCheck AS CHARACTER NO-UNDO.
+     3534       DEFINE VARIABLE vMarkGs       AS CHARACTER NO-UNDO.
+     3535       DEFINE VARIABLE vChkScanSts   AS INTEGER   NO-UNDO.
+     3536       DEFINE BUFFER buf_marking FOR ub.marking.
+     3537       dbgPrint("marking.log", SUBSTITUTE("Проверка марки для документа iObjCode &1 iMark &2 iMarkShort &3 iRunOffLine &4",
+     3538                                          iObjCode,
+     3539                                          iMark,
+     3540                                          iMarkShort,
+     3541                                          iRunOffLine)).
+     3542       gismt-WaitTimePlus = 3.
+     3543       oRunedOffLine = false.
+     3544       IF iMarkShort = ? THEN
+     3545       DO:
+     3546         iMarkShort = GetCodeIdent(iMark).
+     3547         IF iMarkShort = "" OR iMarkShort = ? THEN
+     3548           RETURN 2.
+     3549       END.
+     3550       assign
+     3551         mCheckGisMT = 0
+     3552         vMarkGs     = addGs2Mark(iMark)
+     3553         mMarkOrig   = vMarkGs
+     3554       .
+     3555       dbgPrint("marking.log", SUBSTITUTE("Отправка марки в ГИС МТ: &1 -> &2.",
+     3556                                          iMark,
+     3557                                          replace(vMarkGs,chr(29),"<gs>"))).
+     3558       vMsg = "Идет проверка марки, пожалуйста, подождите.".
+     3559       frame fMsg:visible = true.
+     3560       display vMsg with frame fMsg.
+     3561       vAccMarkCheck = ChekAccessMark('маг':U,iObjCode,vMarkGs,iMarkShort).
+     3562       hide frame fMsg.
+     3563       dbgPrint("marking.log", SUBSTITUTE("Проверка ГИС МТ: &1 Статус: &2 mReqId &3 mReqTimeStamp &4 mCheckGisMT &5",
+     3564                                          vAccMarkCheck,
+     3565                                          mCheckSts,
+     3566                                          mReqId,
+     3567                                          mReqTimeStamp,
+     3568                                          mCheckGisMT)).
+     3569       IF mCheckSts = 3 THEN vChkScanSts = 0.
+     3570       ELSE IF mCheckSts = 4 THEN vChkScanSts = 2.
+     3571       ELSE vChkScanSts = mCheckSts.
+     3572       IF NOT iRunOffLine AND vChkScanSts = 2 THEN DO:
+     3573           CASE mCheckGisMT:
+     3574              WHEN 0 THEN
+     3575              DO:
+     3576                 vChkScanSts = 2.
+     3577              END.
+     3578              WHEN 1 THEN
+     3579              DO:
+     3580                 vChkScanSts = 1.
+     3581              END.
+     3582              WHEN 2 THEN
+     3583              DO:
+     3584                 vChkScanSts = 1.
+     3585              END.
+     3586           END CASE.
+     3587       END.
+     3588       IF iRunOffLine THEN DO:
+     3589          IF mCheckGisMT = 1 AND vChkScanSts = 2  THEN vChkScanSts = 1.
+     3590          IF (vChkScanSts = 2 AND mCheckGisMT = 0) OR mCheckGisMT = 2
+     3591          THEN DO:
+     3592              oRunedOffLine = true.
+     3593              vAccMarkCheck = ChekLocalMark(iMarkShort).
+     3594              vChkScanSts = mCheckStsOff.
+     3595          END.
+     3596       END.
+     3597       dbgPrint("marking.log", SUBSTITUTE("Результат проверки ГИС МТ и ЛМ ЧЗ: &1 Проверка офлайн &2",
+     3598                                          vChkScanSts,
+     3599                                          oRunedOffLine)).
+     3600       RETURN vChkScanSts.
+     3601     END METHOD.
+     3602     METHOD PUBLIC CHARACTER ChekExpirationDate (
+     3603         p-obj-type  AS CHARACTER,
+     3604         p-obj-code  AS INTEGER,
+     3605         buffer buf_marking for ub.marking):
+     3606         DEFINE VARIABLE vExpireDate AS DATETIME-TZ NO-UNDO.
+     3607         DEFINE VARIABLE vCheckDate  AS LOGICAL     NO-UNDO.
+     3608         DEFINE VARIABLE vRetProp    AS CHARACTER   NO-UNDO.
+     3609         DEFINE VARIABLE vErrTxt     AS CHARACTER   NO-UNDO.
+     3610         DEFINE BUFFER buf_sys-ctrl     FOR ub.sys-ctrl.
+     3611         IF AVAILABLE buf_marking THEN
+     3612         DO:
+     3613            mTypeMark = "".
+     3614            ChekTypeMarkByDm(buf_marking.mark) .
+     3615         END.
+     3616         dbgPrint("marking.log", SUBSTITUTE("Проверка срока годности для типа марки &1 марка &2",
+     3617                                            mTypeMark,
+     3618                                            (IF AVAILABLE buf_marking then buf_marking.mark else mark))).
+     3619         if mTypeMark = ""
+     3620         then do :
+     3621            ASSIGN
+     3622              vErrTxt = "Не опредлен тип маркировки товара. "
+     3623              mCheckSts = 0
+     3624              .
+     3625         end .
+     3626         IF mTypeMark > "" THEN
+     3627            vCheckDate = GetMarkProp (p-obj-type,
+     3628                                      p-obj-code,
+     3629                                      'checkDate':U,
+     3630                                      mTypeMark).
+     3631         dbgPrint("marking.log", SUBSTITUTE("Требуется ли проверять срок годности &1", vCheckDate)).
+     3632         IF vCheckDate THEN DO:
+     3633            IF AVAILABLE buf_marking
+     3634                AND buf_marking.expDate <> ?
+     3635            THEN vExpireDate = datetime-tz(ENTRY(1,buf_marking.expDate,".")) NO-ERROR.
+     3636            IF vExpireDate = ?
+     3637            THEN DO:
+     3638               IF (StatusPos = 1 OR StatusPos = 2)
+     3639                  AND mCheckSts = 1
+     3640               THEN mCheckSts = 2 .
+     3641               dbgPrint("marking.log", SUBSTITUTE("Срок годности для марки &1 по данным из 1С отсутствует. Дата &2. Проверить срок годности не удалось.",
+     3642                                                  (IF AVAILABLE buf_marking then buf_marking.mark ELSE "<не найдена>"),
+     3643                                                  (IF AVAILABLE buf_marking then buf_marking.expDate ELSE ""))).
+     3644            END.
+     3645            ELSE IF vExpireDate < NOW + gismt-BanDate * 60 * 1000
+     3646            THEN DO:
+     3647               ASSIGN
+     3648                  vErrTxt   = substitute("Срок годности товара истек &1.", substring(string(vExpireDate,"99/99/9999 HH:MM+HH:MM"), 1, 16))
+     3649                  mCheckSts = 0
+     3650                  .
+     3651               LogWrite:WriteFileToLog(SUBSTITUTE("Проверка срока годности не прошла: марка &1 срок годности &2",buf_marking.mark,string(vExpireDate,"99/99/9999 HH:MM"))).
+     3652               dbgPrint("marking.log", SUBSTITUTE("Срок годности по данным из 1С: &1 . Товар просрочен, заблокирован к продаже.",
+     3653                                                  vExpireDate)).
+     3654            END.
+     3655            ELSE DO:
+     3656               IF (StatusPos = 1 OR StatusPos = 2)
+     3657                  AND mCheckSts = 2
+     3658               THEN mCheckSts = 1 .
+     3659               LogWrite:WriteFileToLog(SUBSTITUTE("Проверка срока годности прошла успешно: марка &1 срок годности &2",buf_marking.mark,string(vExpireDate,"99/99/9999 HH:MM"))).
+     3660               dbgPrint("marking.log", SUBSTITUTE("Срок годности по данным из 1С: &1 . Проверка прошла успешно.",
+     3661                                                   vExpireDate)).
+     3662            END.
+     3663         END.
+     3664         ELSE IF (StatusPos = 2 AND mCheckSts = 2)
+     3665              THEN mCheckSts = 1.
+     3666         RETURN vErrTxt.
+     3667     END METHOD.
+     3668     METHOD PRIVATE VOID setOnlineResult(buffer buf_marking for ub.marking):
+     3669       IF statusPOS <> ? AND mCheckGisMT = 1
+     3670       THEN ASSIGN
+     3671               buf_marking.online-result = mCheckStsSave
+     3672               mSaveOnlineResult = yes
+     3673               .
+     3674       ELSE DO:
+     3675          IF (mCheckSts = 0 AND mCheckGisMT = 1) OR mCheckSts = 3
+     3676          THEN
+     3677            buf_marking.online-result = 0.
+     3678          ELSE IF mCheckSts = 2 AND mCheckGisMT = 1
+     3679          THEN
+     3680            buf_marking.online-result = 2.
+     3681          ELSE IF mCheckSts = 1 AND mCheckGisMT = 1
+     3682          THEN
+     3683            buf_marking.online-result = 1.
+     3684       END.
+     3685       dbgprint("marking.log", SUBSTITUTE("Установка марке &1 результата проверки онлайн &2, mCheckSts &3 mCheckGisMT &4 ",
+     3686                                          buf_marking.mark, buf_marking.online-result, mCheckSts, mCheckGisMT )).
+     3687     END METHOD.
+     3688     METHOD PUBLIC CHARACTER GetMarkOnlineResult():
+     3689       define variable mark-short as character no-undo.
+     3690       mark-short = GetCodeIdent(mark).
+     3691       IF mSaveOnlineResult = yes THEN
+     3692          RETURN substitute("&1&2&3",mark-short,chr(9),mCheckStsSave).
+     3693       ELSE
+     3694          RETURN "".
+     3695     END METHOD.
+     3696           DESTRUCTOR PUBLIC marking ( ):
+     3697         DELETE OBJECT cashSts.
+     3698           END DESTRUCTOR.
+     3699   END CLASS.

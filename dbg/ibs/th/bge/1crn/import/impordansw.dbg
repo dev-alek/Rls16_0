@@ -1,0 +1,128 @@
+        1   using Progress.Lang.*.
+        2   using ibs.th.bge.1crn.subjects.*.
+        3   using ibs.th.bge.1crn.import.*.
+        4   block-level on error undo, throw.
+        5   class ibs.th.bge.1crn.import.impordansw implements ibs.th.bge.1crn.import.iimpsubject:
+        6     define private variable parparentproc   as handle no-undo .
+        7     define private variable p-parent-handle as handle no-undo .
+        8     define private variable p-log-handle    as handle no-undo .
+        9     define variable orderStatus  as class ibs.th.str.order.sts.order no-undo .
+       10     define variable DbNum        as integer no-undo .
+       11     define property Msg as character no-undo
+       12       get.
+       13       set.
+       14     define property Notification as character no-undo
+       15       get.
+       16       set.
+       17     constructor public impordansw():
+       18       find first sys-ctrl no-lock .
+       19       DbNum = sys-ctrl.db-num.
+       20     end constructor.
+       21     method public void setParent (
+       22     input parparentproc   as handle
+       23   , input p-parent-handle as handle
+       24   , input p-log-handle    as handle
+       25     ) :
+       26       assign
+       27         this-object:parparentproc   = parparentproc
+       28         this-object:p-parent-handle = p-parent-handle
+       29         this-object:p-log-handle    = p-log-handle
+       30       .
+       31     end method .
+       32     method public logical Excute( subjectObj as class ibs.th.bge.1crn.subjects.isubject ):
+       33       define variable vResult    as logical   no-undo.
+       34       define variable vMsg       as character no-undo.
+       35       define variable vNewSts    as integer   no-undo.
+       36       define variable vOrdansw    as class ordansw no-undo.
+       37       define buffer sys-ctrl       for ub.sys-ctrl .
+       38       define buffer buf_order-doc  for ub.order-doc .
+       39       define buffer buf_order-line for ub.order-line .
+       40       orderStatus =  new ibs.th.str.order.sts.order().
+       41       vOrdansw     = cast (subjectObj, ordansw).
+       42       find first buf_order-doc exclusive-lock where
+       43                  buf_order-doc.db-num   = DbNum
+       44              and buf_order-doc.doc-code = vOrdansw:order-item no-error no-wait.
+       45       if locked(buf_order-doc) then
+       46       do:
+       47         Msg = substitute("Заказ &1 занят другим пользователем.", vOrdansw:order-item).
+       48         return error Msg.
+       49       end.
+       50       else if not avail buf_order-doc then
+       51       do:
+       52           Msg = substitute("Изменения по заказу &1 не применены, так как заказ отсутствует в БД ТН.", vOrdansw:order-item).
+       53           run write-log in p-log-handle (
+       54             input 2
+       55           , input Msg).
+       56           ibs.th.bge.1crn.import.impmsgs:writeMsg("Пропущена загрузка ordansw",Msg).
+       57       end.
+       58       else do:
+       59           assign
+       60             buf_order-doc.order-item = if vOrdansw:order-item-ext <> ?
+       61                                        then vOrdansw:order-item-ext
+       62                                        else buf_order-doc.order-item
+       63             buf_order-doc.info       = if vOrdansw:mess <> "" then vOrdansw:mess else buf_order-doc.info
+       64           .
+       65           vNewSts = statusMapping(vOrdansw:sts).
+       66           if ( vNewSts = orderStatus:Corrected:KeyIntDB and buf_order-doc.sts <> orderStatus:Corrected:KeyIntDB )
+       67           or ( vNewSts = orderStatus:Cancelled:KeyIntDB and buf_order-doc.sts <> orderStatus:Cancelled:KeyIntDB ) then
+       68           do:
+       69             Notification = substitute("&1Заказ № &2 &3 - &4.&5", Notification,
+       70                                       if buf_order-doc.order-item <> "" then buf_order-doc.order-item else (string(buf_order-doc.doc-code) + " в TH"),
+       71                                       buf_order-doc.cli-name, orderStatus:GetLabel(vNewSts),
+       72                                       "~n").
+       73           end.
+       74           buf_order-doc.sts        = if vOrdansw:sts <> 6 then statusMapping(vOrdansw:sts) else buf_order-doc.sts.
+       75           if buf_order-doc.sts = orderStatus:Cancelled:KeyIntDB then
+       76           do:
+       77             for each buf_order-line exclusive-lock where
+       78                      buf_order-line.db-num   = buf_order-doc.db-num
+       79                  and buf_order-line.doc-code = buf_order-doc.doc-code
+       80             :
+       81                 buf_order-line.fact-qnty = 0.
+       82             end.
+       83           end.
+       84       end.
+       85       vResult = true.
+       86       catch exAppErrors as class Progress.Lang.AppError :
+       87         Msg = Msg + "; " + exAppErrors:ReturnValue .
+       88         if Msg = "" then Msg = exAppErrors:GetMessage(1) .
+       89         vResult = false.
+       90       end catch .
+       91       catch exProErrors as class Progress.Lang.ProError :
+       92         Msg = exProErrors:GetMessage(1) .
+       93         vResult = false.
+       94       end catch .
+       95       catch exAnyErrors as class Progress.Lang.Error:
+       96         Msg = "Unexpected error occurred..." .
+       97         vResult = false.
+       98       end catch .
+       99       finally:
+      100         if valid-object(orderStatus) then
+      101           delete object orderStatus no-error.
+      102         return vResult.
+      103       end.
+      104     end method.
+      105     method public void sendNotification():
+      106       define buffer buf_db-attr for ub.db-attr.
+      107       if Notification <> "" then
+      108       do:
+      109         Notification = "ВНИМАНИЕ!~n" + Notification.
+      110         find first buf_db-attr no-lock where
+      111                    buf_db-attr.db-num = DbNum
+      112                and buf_db-attr.attr-code = "orderStatusNitif" no-error.
+      113         if not available (buf_db-attr) or logical(buf_db-attr.attr-value) then
+      114           run utl\proc-msg.p (trim(Notification,"~n")) no-error.
+      115       end.
+      116     end method.
+      117     method private integer statusMapping (iAnswer as integer):
+      118       case iAnswer:
+      119         when 0 then return orderStatus:Shipment:KeyIntDB.
+      120         when 1 then return orderStatus:Corrected:KeyIntDB.
+      121         when 2 then return orderStatus:Cancelled:KeyIntDB.
+      122         when 3 then return orderStatus:DeliveryWaiting:KeyIntDB.
+      123         when 4 then return orderStatus:DeliveryCompleted:KeyIntDB.
+      124         when 5 then return orderStatus:ReceivedProvider:KeyIntDB.
+      125       end case.
+      126       return ?.
+      127     end method.
+      128   end class.

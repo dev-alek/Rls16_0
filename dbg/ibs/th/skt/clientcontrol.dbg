@@ -1,0 +1,283 @@
+        1   using Progress.Lang.*.
+        2   using ibs.th.skt.Commands.*.
+        3   using ibs.th.skt.Adapters.*.
+        4   block-level on error undo, throw.
+        5   class ibs.th.skt.ClientControl:
+        6     define private temp-table ttCommands no-undo
+        7       field CmdCode    as char
+        8       field objCommand as class Progress.Lang.Object
+        9       .
+       10     define private temp-table ttDeferredCommands no-undo
+       11       field objCommand as class Progress.Lang.Object
+       12       field objreq     as class Progress.Lang.Object
+       13       field objResp    as class Progress.Lang.Object
+       14       .
+       15     define private variable logWrite as class   LogWrite no-undo.
+       16     define private variable hLog     as handle  no-undo.
+       17      constructor public ClientControl (ilog as handle  ):
+       18         super ().
+       19         hLog = iLog.
+       20         logWrite = new LogWrite().
+       21      end constructor.
+       22     method public logical SendRequest ( iCmdCode as char, req as class IRequest, resp as class IResponse ):
+       23       find first ttCommands where ttCommands.CmdCode = iCmdCode no-lock no-error.
+       24       if not available (ttCommands) then
+       25       do:
+       26         logWrite:LogStr = "Для данного клиента не создана комманда.".
+       27         resp:setBadRequest400().
+       28         return writeSock(req:HndlSocket,resp).
+       29       end.
+       30       do transaction:
+       31          cast(ttCommands.objCommand, ibs.th.skt.Commands.ICommand):Execute_(req, resp)no-error.
+       32          if error-status:error
+       33          then do:
+       34             return error return-value + " " + error-status:get-message (1).
+       35          end.
+       36          if resp:condition eq resp:STSlist:WriteResponse:NameProp
+       37          then do:
+       38             if not writeSock(req:HndlSocket,resp)
+       39             then
+       40                undo, return true.
+       41          end.
+       42          else if    resp:condition eq resp:STSlist:WaitResult:NameProp
+       43                  or resp:condition eq resp:STSlist:WriteStatusAndWait:NameProp
+       44          then do:
+       45             create ttDeferredCommands.
+       46             assign
+       47               ttDeferredCommands.objCommand = ttCommands.objCommand
+       48               ttDeferredCommands.objreq     = req
+       49               ttDeferredCommands.objResp    = resp
+       50             .
+       51             logWrite:LogStr = substitute ("Wait result Class: &1 &2",resp, resp:ParamWait:getParams()) .
+       52             resp:condition = resp:STSlist:WaitResult:NameProp.
+       53             return false.
+       54          end.
+       55       end.
+       56       return true.
+       57     end method.
+       58     method public logical SendRequest ( iCmdCode as char, req as IRequest, resp as class IResponse, lpar as character ):
+       59       find first ttCommands where ttCommands.CmdCode = iCmdCode no-lock no-error.
+       60       if not available (ttCommands) then
+       61       do:
+       62         logWrite:LogStr = "Для данного клиента не создана комманда.".
+       63         resp:setBadRequest400().
+       64         return writeSock(req:HndlSocket,resp) .
+       65       end.
+       66       do transaction:
+       67          cast(ttCommands.objCommand, ibs.th.skt.Commands.TSDCommand):Execute_(req, resp, lpar) no-error.
+       68          if error-status:error
+       69          then
+       70             return error return-value + " " + error-status:get-message (1).
+       71          if resp:condition eq resp:STSlist:WriteResponse:NameProp
+       72          then do:
+       73             if not writeSock(req:HndlSocket,resp)
+       74             then
+       75                undo, return true.
+       76          end.
+       77          else if    resp:condition eq resp:STSlist:WaitResult:NameProp
+       78                  or resp:condition eq resp:STSlist:WriteStatusAndWait:NameProp
+       79          then do:
+       80             create ttDeferredCommands.
+       81             assign
+       82               ttDeferredCommands.objCommand = ttCommands.objCommand
+       83               ttDeferredCommands.objreq     = req
+       84               ttDeferredCommands.objResp    = resp
+       85             .
+       86             logWrite:LogStr = substitute ("Wait result Class: &1 &2",resp, resp:ParamWait:getParams()) .
+       87             resp:condition = resp:STSlist:WaitResult:NameProp.
+       88             return false.
+       89          end.
+       90       end.
+       91       return true.
+       92     end method.
+       93     method public void SetCommandForClient ( iCmdCode as char, cmd as class ICommand ):
+       94       create ttCommands.
+       95       assign
+       96         ttCommands.CmdCode = iCmdCode
+       97         ttCommands.objCommand = cmd
+       98         .
+       99     end method.
+      100     method public logical availClient ( iCmdCode as char ):
+      101       find first ttCommands where ttCommands.CmdCode = iCmdCode no-error.
+      102       return available ttCommands.
+      103     end method.
+      104     method public logical checkEnd ():
+      105        SESSION:ERROR-STACK-TRACE=YES.
+      106        define variable req  as ibs.th.skt.Commands.IRequest  no-undo.
+      107        define variable resp as ibs.th.skt.Commands.IResponse no-undo.
+      108        define variable vAvailProc as logical no-undo.
+      109        define variable vDelete as logical no-undo.
+      110        for each ttDeferredCommands:
+      111           vDelete = false.
+      112           req  = cast(ttDeferredCommands.objreq, ibs.th.skt.Commands.IRequest).
+      113           resp = cast(ttDeferredCommands.objResp,ibs.th.skt.Commands.IResponse).
+      114           block-check:
+      115           do transaction:
+      116              cast(ttDeferredCommands.objCommand, ibs.th.skt.Commands.ICommand):ContinueExecution (req,resp).
+      117              if     resp:condition eq resp:STSlist:WriteResponse:NameProp
+      118              then do:
+      119                 if not writeSock(req:HndlSocket,resp)
+      120                 then
+      121                    undo block-check, leave block-check.
+      122              end.
+      123           end.
+      124           if resp:condition eq resp:STSlist:WriteStatusAndWait:NameProp
+      125           then do:
+      126              if valid-handle (hlog)
+      127              then
+      128                 publish "write-to-log" from hLog (substitute ("Wait result Class: &1 &2",resp, resp:ParamWait:getParams())) .
+      129              resp:condition = resp:STSlist:WaitResult:NameProp.
+      130           end.
+      131           if resp:condition ne resp:STSlist:WaitResult:NameProp
+      132              or  not req:HndlSocket:CONNECTED()
+      133           then do:
+      134              define variable resp-head as character no-undo.
+      135              resp-head = if logWrite:LogStr <> "" then logWrite:LogStr else "OK".
+      136              if valid-handle (hlog)
+      137              then
+      138                 publish "write-to-log" from hLog (substitute ("RESPONCE: Class: &1 end result: &2",resp ,resp-head)).
+      139              logWrite:LogStr = "".
+      140              vDelete = yes.
+      141           end.
+      142           else
+      143              vAvailProc = yes.
+      144            define variable v-err-msg as character no-undo .
+      145            catch exAppErrors as class Progress.Lang.AppError :
+      146               v-err-msg = exAppErrors:ReturnValue .
+      147               if v-err-msg > ""
+      148               then .
+      149               else do :
+      150                  v-err-msg = exAppErrors:GetMessage(1) .
+      151                  if v-err-msg > ""
+      152                  then .
+      153                  else v-err-msg = "AppError в модуле c:\tester\Rls_16_0\rc_160_rus\cmpdir\src\ibs\th\skt\clientcontrol.cls" .
+      154               end .
+      155               logWrite:LogStr = v-err-msg + exAppErrors:CallStack.
+      156               vDelete = yes.
+      157            end catch .
+      158            catch exProErrors as class Progress.Lang.ProError :
+      159               v-err-msg = exProErrors:GetMessage(1) .
+      160               if v-err-msg > ""
+      161               then .
+      162               else v-err-msg = "ProError в модуле c:\tester\Rls_16_0\rc_160_rus\cmpdir\src\ibs\th\skt\clientcontrol.cls" .
+      163               logWrite:LogStr = v-err-msg + exProErrors:CallStack.
+      164               vDelete = yes.
+      165            end catch .
+      166            catch exAnyErrors as class Progress.Lang.Error:
+      167               v-err-msg = "Unexpected error в модуле c:\tester\Rls_16_0\rc_160_rus\cmpdir\src\ibs\th\skt\clientcontrol.cls " + exAnyErrors:GetMessage(1).
+      168               logWrite:LogStr = v-err-msg + exAnyErrors:CallStack.
+      169               vDelete = yes.
+      170            end catch .
+      171            finally:
+      172              if vdelete
+      173              then do:
+      174                 if logWrite:LogStr > ""
+      175                 then
+      176                    logWrite:WriteFileToLog(substitute ("Error: Class: &1 end result: &2",resp ,logWrite:LogStr)).
+      177                 socketDisconnect(req:HndlSocket).
+      178                 delete object req.
+      179                 delete object resp.
+      180                 delete ttDeferredCommands.
+      181              end.
+      182           end.
+      183        end.
+      184        return vAvailProc.
+      185     end.
+      186     method private logical writeSock (hndlsocket as handle, resp as ibs.th.skt.Commands.IResponse ):
+      187       define variable glog     as logical  no-undo.
+      188       define variable VrespOK as memptr no-undo.
+      189       copy-lob
+      190         from object resp:httpHead
+      191         to object VrespOK
+      192         convert target codepage "UTF-8".
+      193       if not hndlSocket:connected()
+      194       then do:
+      195          LogWrite:WriteFileToLog("Клиент отключился.").
+      196          return false.
+      197       end.
+      198       logWrite:WriteDebugLog("Отправляем ответ:").
+      199       glog = writeSock(hndlsocket,VrespOK).
+      200       if    not glog
+      201       then do:
+      202          set-size(VrespOK) = 0.
+      203          LogWrite:LogStr = LogWrite:LogStr + " " + "Ошибка при отправке сообщения удаленному клиенту.".
+      204          return false.
+      205       end.
+      206       set-size(VrespOK) = 0.
+      207       logWrite:WriteDebugLog("Заголовок отправлен:").
+      208       logWrite:WriteDebugLog(resp:httpHead).
+      209       if not hndlSocket:connected()
+      210       then do:
+      211          LogWrite:WriteFileToLog("Клиент отключился.").
+      212          return false.
+      213       end.
+      214       if get-size(resp:Content) ne 0
+      215       then do:
+      216          logWrite:WriteDebugLog("Отправляем тело.").
+      217          glog = writeSock(hndlsocket,resp:Content).
+      218          if    not glog
+      219             or hndlsocket:bytes-written ne get-size(resp:Content)
+      220          then do:
+      221             LogWrite:LogStr = LogWrite:LogStr + " " + "Ошибка при отправке сообщения удаленному клиенту.".
+      222             return false.
+      223          end.
+      224          if    resp:ContentLongChar ne ""
+      225          then do:
+      226             logWrite:WriteDebugLog("Тело:").
+      227             logWrite:WriteDebugLog(resp:ContentLongChar).
+      228          end.
+      229          logWrite:WriteDebugLog("Тело отправлено.").
+      230       end.
+      231       return true.
+      232     end method.
+      233     method private logical writeSock (hndlsocket as handle, mbuffer as memptr):
+      234      define variable VSize as int64 no-undo.
+      235      define variable VPosBeg as int64 no-undo init 1.
+      236      define variable VWriteByte as int64 no-undo.
+      237      define variable glog as logical no-undo.
+      238      VSize = get-size(mbuffer).
+      239      block-wh:
+      240      do while     hndlsocket:connected ()
+      241               and VSize > VWriteByte:
+      242         glog = hndlsocket:write(mbuffer,VPosBeg,
+      243         VSize - VWriteByte
+      244         ) no-error.
+      245         if not glog
+      246         then do:
+      247           logWrite:WriteFileToLog( "Ошибка при отправке сообщения удаленному клиенту.").
+      248           return false.
+      249         end.
+      250         VWriteByte =  VWriteByte + hndlsocket:bytes-written.
+      251         logWrite:WriteFileToLog( substitute ("Отправлено &1 байт из &2.",VWriteByte, VSize)).
+      252         VPosBeg = VPosBeg + hndlsocket:bytes-written.
+      253      end.
+      254      return true.
+      255   end.
+      256           destructor public ClientControl ( ):
+      257            for each ttDeferredCommands:
+      258               socketDisconnect(cast(ttDeferredCommands.objreq,IRequest):HndlSocket).
+      259               delete object ttDeferredCommands.objreq no-error.
+      260          delete object ttDeferredCommands.objResp no-error.
+      261          delete ttDeferredCommands.
+      262            end.
+      263       for each ttCommands:
+      264         delete object ttCommands.objCommand no-error.
+      265         delete ttCommands.
+      266       end.
+      267       delete object logWrite.
+      268           end destructor.
+      269      method public logical socketDisconnect (hSocket as handle):
+      270         define variable vHost as character no-undo.
+      271         define variable vPort as integer   no-undo.
+      272         assign
+      273            vHost = hSocket:remote-host
+      274            vPort = hSocket:remote-port
+      275         .
+      276         hSocket:disconnect().
+      277         if vhost eq ?
+      278         then
+      279            logWrite:WriteDebugLog(substitute ("Устройстов id подключения &1 уже отключено.",hSocket,vHOST,vPORT)).
+      280         else
+      281            logWrite:WriteDebugLog(substitute ("Отключено устройстов id подключения &1 Ip: &2 Port: &3",hSocket,vHOST,vPORT)).
+      282      end.
+      283   end class.

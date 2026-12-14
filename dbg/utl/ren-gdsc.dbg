@@ -1,0 +1,2609 @@
+        1   block-level on error undo, throw.
+        2   define input  parameter old-gds-code  like ub.goods.gds-code  no-undo .
+        3   define input  parameter new-gds-code  like ub.goods.gds-code  no-undo .
+        4   define variable vss-revision    as character no-undo init "$Revision: aea5316774be, 0, rls $":U .
+        5   define variable vss-author      as character no-undo init "$Author: expertek $":U .
+        6   define variable vss-date        as character no-undo init "$Date: Mon Jan 27 18:27:46 2014 +0400 $":U .
+        7   define variable vss-workfile    as character no-undo init "$Workfile: ren-gdsc.p $":U .
+        8   define variable vss-archive     as character no-undo init "$Archive: utl/ren-gdsc.p $":U .
+        9   define variable vss-description as character no-undo init "Изменение gds-code для одного товара".
+       10   procedure vss-get-info :
+       11     define output parameter p-vss-revision    like vss-revision    no-undo .
+       12     define output parameter p-vss-author      like vss-author      no-undo .
+       13     define output parameter p-vss-date        like vss-date        no-undo .
+       14     define output parameter p-vss-workfile    like vss-workfile    no-undo .
+       15     define output parameter p-vss-archive     like vss-archive     no-undo .
+       16     define output parameter p-vss-description like vss-description no-undo .
+       17     assign
+       18       p-vss-revision    = vss-revision
+       19       p-vss-author      = vss-author
+       20       p-vss-date        = vss-date
+       21       p-vss-workfile    = vss-workfile
+       22       p-vss-archive     = vss-archive
+       23       p-vss-description = vss-description
+       24     .
+       25   end procedure.
+       26   procedure vss-get-parameters :
+       27     define output parameter p-vss-parameters as character no-undo .
+       28       assign
+       29         p-vss-parameters = substitute('&1|&2':u,old-gds-code,new-gds-code)
+       30       .
+       31   end procedure.
+       32   define new global shared variable g#vssrevis-logger as handle    no-undo .
+       33   define variable v-vssrevis-logevent                 as logical   no-undo init false .
+       34   define variable v-vssrevis-logger                   as handle    no-undo .
+       35   procedure vss-logevent :
+       36     define input  parameter p-extra-paramters as character no-undo .
+       37     define variable v-vssrevis-parameters as character no-undo .
+       38     do
+       39     on error undo, return error return-value
+       40     :
+       41       if  valid-handle(v-vssrevis-logger)
+       42       and v-vssrevis-logger :get-signature("logevent") <> ""
+       43       then do:
+       44         run vss-get-parameters in this-procedure
+       45           (output v-vssrevis-parameters
+       46           ).
+       47         run logevent in v-vssrevis-logger
+       48           (input vss-workfile
+       49           ,input vss-revision
+       50           ,input v-vssrevis-parameters
+       51           ,input p-extra-paramters
+       52           ).
+       53       end.
+       54     end.
+       55   end procedure.
+       56   assign
+       57     v-vssrevis-logger = g#vssrevis-logger
+       58   .
+       59   if  valid-handle(v-vssrevis-logger)
+       60   and v-vssrevis-logger :get-signature("logevent") <> ""
+       61   then do:
+       62     assign
+       63       v-vssrevis-logevent = true
+       64     .
+       65     run vss-logevent in this-procedure (input vss-description) .
+       66   end.
+       67   define new global shared variable g#language as character no-undo .
+       68   if g#language <> '' and g#language <> 'rus':U then do:
+       69     undo, return error substitute( '&1. incorrect language&2str-glbl: rus&2db: &3':U, this-procedure :file-name, chr(10), g#language  ).
+       70   end.
+       71   define new global shared variable g#library  as handle no-undo .
+       72   define new global shared variable g#library2 as handle no-undo .
+       73   define   shared variable g#auto as logical no-undo.
+       74   define   shared variable g#news as logical no-undo.
+       75   define   shared variable g#oxml as logical no-undo.
+       76   define   shared variable g#esys as logical no-undo.
+       77   define   shared variable g#news-source-db as integer no-undo.
+       78   define   shared variable g#esys-source-esys as integer no-undo.
+       79   define   shared variable g#db-num as integer   no-undo .
+       80   define   shared variable g#userid as character no-undo .
+       81   define   shared variable g#passwd as character no-undo .
+       82   def var vss-include-info0 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+       83   procedure gen-key-rec :
+       84     define input  parameter p-tbl-name    as character no-undo.
+       85     define input  parameter p-bh_tbl-name as handle    no-undo.
+       86     define output parameter p-key-rec     as character no-undo.
+       87     do
+       88     on error  undo, return error substitute( "&1 (gen-key-rec). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+       89     on stop   undo, return error substitute( "&1 (gen-key-rec). stop", vss-workfile )
+       90     on endkey undo, return error substitute( "&1 (gen-key-rec). endkey", vss-workfile )
+       91     :
+       92       define variable fh               as handle    no-undo .
+       93       define variable v-ok             as logical   no-undo .
+       94       define variable v-inform         as character no-undo .
+       95       define variable v-ind            as integer   no-undo .
+       96       define variable v-idx-field-qnty as integer   no-undo .
+       97       if p-tbl-name = ?
+       98         or p-tbl-name = "":U
+       99       then do:
+      100         return error substitute( "&1 (gen-key-rec). Ошибка задания входных параметров. Не задано имя таблицы.", vss-include-info0 ).
+      101       end.
+      102       if not p-bh_tbl-name:available then do:
+      103         return error substitute( "&1 (gen-key-rec). Ошибка задания входных параметров. Переданый буфер таблицы &2 не доступен", vss-include-info0, p-tbl-name ).
+      104       end.
+      105       assign
+      106         p-key-rec = p-tbl-name
+      107         v-inform  = p-bh_tbl-name:index-information(1)
+      108         v-ind     = 2
+      109       .
+      110       do while v-inform <> ? and entry( 3, v-inform, ",":U ) <> "1":U
+      111       on error undo, return error
+      112       :
+      113         assign
+      114           v-inform = p-bh_tbl-name:index-information( v-ind )
+      115           v-ind    = v-ind + 1
+      116         .
+      117       end.
+      118       if v-inform = ?
+      119         or LC( entry( 1, v-inform, ",":U ) ) = "default":U
+      120         or entry( 3, v-inform, ",":U ) <> "1":U
+      121       then do:
+      122         return error substitute( "&1. Таблица &2 не имеет первичного ключа в БД", vss-include-info0, p-tbl-name ).
+      123       end.
+      124       else do:
+      125         assign
+      126           v-idx-field-qnty = num-entries( v-inform ) - 4
+      127         .
+      128         if v-idx-field-qnty < 2 then do:
+      129           return error substitute( "&1. Определенный первичный индекс (&2) не содержит списка полей для таблицы &3", vss-include-info0, v-inform, p-tbl-name ).
+      130         end.
+      131         do v-ind = 1 to v-idx-field-qnty by 2
+      132         on error undo, return error
+      133         :
+      134           assign
+      135             fh = p-bh_tbl-name:buffer-field( entry( 4 + v-ind, v-inform, ",":U ) ).
+      136             p-key-rec = p-key-rec + chr(3) + substitute("&1", replace(fh:buffer-value(),chr(3),chr(2) + chr(9) + chr (2)))
+      137           .
+      138         end.
+      139       end.
+      140       if p-key-rec = ? then do:
+      141         assign
+      142           p-key-rec = "":U
+      143         .
+      144         return error substitute( "&1. Поле(поля) первичного ключа таблицы &2 имеет(ют) неопределенное значение", vss-include-info0, p-tbl-name ).
+      145       end.
+      146     end.
+      147     return.
+      148   end procedure.
+      149   procedure gen-where-keyr-tab :
+      150     define input  parameter i-tableSerach as character no-undo.
+      151     define input  parameter i-tablekey   as character  no-undo.
+      152     define input  parameter p-key-rec    as character  no-undo.
+      153     define input  parameter p-key-handle as handle     no-undo .
+      154     define input  parameter p-db-name    as character  no-undo .
+      155     define input  parameter p-tt-handle  as handle     no-undo .
+      156     define output parameter o-Where      as character  no-undo.
+      157     do
+      158     on error  undo, return error substitute( "&1 (gen-row-keyr). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+      159     on stop   undo, return error substitute( "&1 (gen-row-keyr). stop", vss-workfile )
+      160     on endkey undo, return error substitute( "&1 (gen-row-keyr). endkey", vss-workfile )
+      161     :
+      162       define variable v-full-tbl-name  as character no-undo .
+      163       define variable bh_tbl-name      as handle    no-undo .
+      164       define variable fh_key           as handle    no-undo .
+      165       define variable fh_search        as handle    no-undo .
+      166       define variable v-field-num      as integer   no-undo .
+      167       define variable v-count-fld      as integer   no-undo .
+      168       define variable v-inform         as character no-undo .
+      169       define variable v-ind            as integer   no-undo .
+      170       define variable v-idx-field-qnty as integer   no-undo .
+      171       define variable v-field-name     as character no-undo .
+      172       define variable v-field-val      as character no-undo .
+      173       define variable v-word-link      as character no-undo .
+      174       define variable vTable           as character no-undo.
+      175       define variable bh_tbl-key       as handle    no-undo .
+      176       assign
+      177         p-key-rec = trim( p-key-rec )
+      178       .
+      179       if p-key-handle <> ? then do:
+      180         if not valid-handle(p-key-handle)
+      181            or p-key-handle:type <> "buffer"
+      182         then do:
+      183           return error substitute( "&1 (gen-row-keyr). Ошибка задания входных параметров. Задан невалидный буфер для поиска.", vss-include-info0 ).
+      184         end.
+      185         if num-entries( p-key-rec, chr(3) ) > 1
+      186           or p-key-rec = ?
+      187           or p-key-rec = "":U
+      188         then do:
+      189           return error substitute( "&1 (gen-row-keyr). Ошибка задания входных параметров. При поиске по буферу вместо ключа (&2) должено быть 'имя таблицы'.", vss-include-info0, p-key-rec ).
+      190         end.
+      191       end.
+      192       else do:
+      193         if p-key-rec = ?
+      194           or p-key-rec = "":U
+      195         then do:
+      196           return error substitute( "&1 (gen-row-keyr). Ошибка задания входных параметров. Не задан уникальный ключ.", vss-include-info0 ).
+      197         end.
+      198       end.
+      199       assign
+      200         vTable = entry( 1 , p-key-rec, chr(3) )
+      201       .
+      202       if p-tt-handle <> ?
+      203         and ( not valid-handle(p-tt-handle)
+      204               or p-tt-handle:type <> "buffer"
+      205             )
+      206       then do:
+      207         return error substitute( "&1 (gen-row-keyr). Ошибка задания входных параметров. &2&3Передан невалидный handle для поиска или handle не типа BUFFER", vss-include-info0, vTable, chr(10) ).
+      208       end.
+      209       if p-tt-handle = ? then do:
+      210         assign
+      211           v-full-tbl-name = substitute( "&1.&2":U, p-db-name, vTable )
+      212         .
+      213         create buffer bh_tbl-name for table v-full-tbl-name .
+      214       end.
+      215       else do:
+      216         create buffer bh_tbl-name for table p-tt-handle:table-handle .
+      217       end.
+      218       assign
+      219         v-inform = bh_tbl-name:index-information(1)
+      220         v-ind    = 2
+      221       .
+      222       do while v-inform <> ? and entry( 3, v-inform, ",":U ) <> "1":U
+      223       on error undo, return error
+      224       :
+      225         assign
+      226           v-inform = bh_tbl-name:index-information( v-ind )
+      227           v-ind    = v-ind + 1
+      228         .
+      229       end.
+      230       if v-inform = ?
+      231         or LC( entry( 1, v-inform, ",":U ) ) = "default":U
+      232         or entry( 3, v-inform, ",":U ) <> "1":U
+      233       then do:
+      234         delete object bh_tbl-name no-error.
+      235         return error substitute( "&1. Таблица &2 не имеет первичного ключа", vss-include-info0, vTable ).
+      236       end.
+      237       assign
+      238         v-idx-field-qnty = num-entries( v-inform ) - 4
+      239       .
+      240       if v-idx-field-qnty < 2 then do:
+      241         delete object bh_tbl-name no-error.
+      242         return error substitute( "&1. Определенный первичный индекс (&2) не содержит списка полей для таблицы &3", vss-include-info0, v-inform, vTable ).
+      243       end.
+      244       assign
+      245         o-where     = "where":U
+      246         v-word-link = "":U
+      247         v-field-num = num-entries( p-key-rec, chr(3) ) - 1
+      248         v-count-fld = 0
+      249       .
+      250       if i-tablekey ne "" and i-tablekey ne ?
+      251       then do:
+      252         assign
+      253           v-full-tbl-name = substitute( "&1.&2":U, p-db-name, i-tablekey )
+      254         .
+      255         create buffer bh_tbl-key for table v-full-tbl-name .
+      256       end.
+      257       if i-tableSerach ne "" and i-tableSerach ne ?
+      258       then do:
+      259         delete object bh_tbl-name no-error.
+      260         assign
+      261           v-full-tbl-name = substitute( "&1.&2":U, p-db-name, i-tableSerach )
+      262         .
+      263         create buffer bh_tbl-name for table v-full-tbl-name .
+      264       end.
+      265       block_where:
+      266       do v-ind = 1 to v-idx-field-qnty by 2
+      267       on error undo, return error
+      268       :
+      269         assign
+      270           v-count-fld = v-count-fld + 1
+      271         .
+      272         if p-key-handle = ?
+      273           and v-count-fld > v-field-num
+      274         then do:
+      275           leave block_where.
+      276         end.
+      277         define variable VfieldKeyTable as handle no-undo.
+      278         assign
+      279           v-field-name = entry( 4 + v-ind, v-inform, ",":U )
+      280           fh_search    = bh_tbl-name:buffer-field( v-field-name )
+      281         .
+      282         if     bh_tbl-key ne ?
+      283         then do:
+      284            VfieldKeyTable = bh_tbl-key:buffer-field( v-field-name ) no-error.
+      285            if VfieldKeyTable eq ?
+      286            then next block_where.
+      287         end.
+      288         if v-full-tbl-name ne "" and v-full-tbl-name ne ?
+      289         then
+      290            o-where = substitute( "&1 &2 &3.&4 =", o-where, v-word-link,v-full-tbl-name, v-field-name ).
+      291         else
+      292            o-where = substitute( "&1 &2 &3 =", o-where, v-word-link, v-field-name ).
+      293         if p-key-handle = ? then do:
+      294           assign
+      295             v-field-val = replace (entry( v-count-fld + 1 , p-key-rec, chr(3) ),chr(2) + chr(9) + chr (2),chr(3))
+      296           .
+      297         end.
+      298         else do:
+      299           assign
+      300             fh_key = p-key-handle:buffer-field( v-field-name )
+      301           .
+      302           if fh_key = ?
+      303             or not valid-handle( fh_key )
+      304           then do:
+      305             delete object bh_tbl-name.
+      306             if     bh_tbl-key ne ?
+      307             then
+      308                delete object bh_tbl-key.
+      309             return error substitute( "&1. Буфер &2 не содержит поля &3 необходимого для поиска.", vss-include-info0, p-key-handle:name, v-field-name ).
+      310           end.
+      311           assign
+      312             v-field-val = fh_key:buffer-value
+      313           .
+      314         end.
+      315         if fh_search:data-type ="character":U then do:
+      316           assign
+      317             v-field-val = replace( v-field-val, '~~':U, '~~~~':U )
+      318             v-field-val = replace( v-field-val, '"':U, '~~"':U )
+      319             v-field-val = replace( v-field-val, "'":U, "~~'":U )
+      320             v-field-val = replace( v-field-val, '~{':U, '~~~{':U )
+      321             v-field-val = replace( v-field-val, '~}':U, '~~~}':U )
+      322             v-field-val = replace( v-field-val, '~\':U, '~~~\':U )
+      323             v-field-val = replace( v-field-val, chr(10), '~~n':U )
+      324             v-field-val = replace( v-field-val, chr(9), '~~t':U )
+      325             v-field-val = replace( v-field-val, chr(13), '~~r':U )
+      326             v-field-val = replace( v-field-val, chr(27), '~~E':U )
+      327             v-field-val = replace( v-field-val, chr(8), '~~b':U )
+      328             v-field-val = replace( v-field-val, chr(12), '~~f':U )
+      329             v-field-val = substitute( '"&1"', v-field-val )
+      330           .
+      331         end.
+      332         assign
+      333           o-where = substitute( "&1 &2", o-where, v-field-val )
+      334         .
+      335         if v-word-link = "":U then do:
+      336           assign
+      337             v-word-link = "and":U
+      338           .
+      339         end.
+      340       end.
+      341       delete object bh_tbl-name.
+      342       if     bh_tbl-key ne ?
+      343       then
+      344          delete object bh_tbl-key.
+      345       if p-key-handle = ?
+      346         and v-count-fld <> v-field-num
+      347       then do:
+      348         return error substitute( "&1. Не совпадает количество полей первичного ключа для таблицы &2", vss-include-info0, vTable ).
+      349       end.
+      350     end.
+      351   end procedure.
+      352   procedure gen-hn-keyr-tab :
+      353     define input  parameter i-tableSerach as character no-undo.
+      354     define input  parameter i-tablekey   as character no-undo.
+      355     define input  parameter p-key-rec    as character no-undo.
+      356     define input  parameter p-key-handle as handle    no-undo .
+      357     define input  parameter p-db-name    as character no-undo .
+      358     define input  parameter p-tt-handle  as handle    no-undo .
+      359     define input  parameter p-stts-lock  as integer   no-undo .
+      360     define output parameter o-hn         as handle    no-undo.
+      361     define variable v-full-tbl-name as character no-undo.
+      362     define variable v-where         as character no-undo.
+      363     define variable bh_tbl-name     as handle    no-undo.
+      364     define variable vTable          as character no-undo.
+      365     do
+      366     on error  undo, return error substitute( "&1 (gen-row-keyr). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+      367     on stop   undo, return error substitute( "&1 (gen-row-keyr). stop", vss-workfile )
+      368     on endkey undo, return error substitute( "&1 (gen-row-keyr). endkey", vss-workfile ):
+      369         run gen-where-keyr-tab(i-tableSerach,
+      370                                i-tablekey,
+      371                                p-key-rec,
+      372                                p-key-handle,
+      373                                p-db-name,
+      374                                p-tt-handle,
+      375                                output v-where).
+      376         if i-tableSerach ne "" and i-tableSerach ne ?
+      377         then do:
+      378            v-full-tbl-name = substitute( "&1.&2":U, p-db-name, i-tableSerach ).
+      379            create buffer bh_tbl-name for table v-full-tbl-name .
+      380         end.
+      381         else do:
+      382            if p-tt-handle = ? then do:
+      383               assign
+      384                  vTable = entry( 1 , p-key-rec, chr(3) )
+      385               .
+      386               v-full-tbl-name = substitute( "&1.&2":U, p-db-name, vTable ).
+      387               create buffer bh_tbl-name for table v-full-tbl-name .
+      388            end.
+      389            else do:
+      390               create buffer bh_tbl-name for table p-tt-handle:table-handle .
+      391            end.
+      392         end.
+      393         if p-tt-handle = ? then do:
+      394            bh_tbl-name:find-first( v-where, p-stts-lock ) no-error .
+      395         end.
+      396         else do:
+      397            bh_tbl-name:find-first( v-where ) no-error .
+      398         end.
+      399         o-hn = bh_tbl-name.
+      400      end.
+      401   end procedure.
+      402   procedure gen-hn-keyr :
+      403     define input  parameter p-key-rec    as character no-undo.
+      404     define input  parameter p-key-handle as handle    no-undo .
+      405     define input  parameter p-db-name    as character no-undo .
+      406     define input  parameter p-tt-handle  as handle    no-undo .
+      407     define input  parameter p-stts-lock  as integer   no-undo .
+      408     define output parameter o-hn         as handle    no-undo.
+      409     run gen-hn-keyr-tab(?,?,p-key-rec,p-key-handle,p-db-name,p-tt-handle,p-stts-lock,output o-hn).
+      410   end.
+      411   procedure gen-row-keyr :
+      412     define input  parameter p-key-rec    as character no-undo.
+      413     define input  parameter p-key-handle as handle    no-undo .
+      414     define input  parameter p-db-name    as character no-undo .
+      415     define input  parameter p-tt-handle  as handle    no-undo .
+      416     define input  parameter p-stts-lock  as integer   no-undo .
+      417     define output parameter p-tbl-row    as rowid     no-undo.
+      418     define output parameter p-tbl-name   as character no-undo.
+      419     define variable vHn as handle no-undo.
+      420       run gen-hn-keyr-tab(?,?,p-key-rec,p-key-handle,p-db-name,p-tt-handle,p-stts-lock,output vHn).
+      421       p-tbl-row = if vHn:available then vHn:rowid else ?.
+      422       p-tbl-name =  vHn:table.
+      423       delete object vHn no-error.
+      424     if p-tbl-row = ? then do:
+      425       return substitute( "Не найдена запись таблицы &2 по ключу &3", vss-include-info0, p-tbl-name, p-key-rec ).
+      426     end.
+      427     else do:
+      428       return.
+      429     end.
+      430   end procedure.
+      431   procedure gen-key-fv :
+      432     define input  parameter p-key-rec    as character no-undo .
+      433     define output parameter p-field-list as character no-undo .
+      434     define output parameter p-value-list as character no-undo.
+      435     do
+      436     on error  undo, return error substitute( "&1 (gen-key-fv). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+      437     on stop   undo, return error substitute( "&1 (gen-key-fv). stop", vss-workfile )
+      438     on endkey undo, return error substitute( "&1 (gen-key-fv). endkey", vss-workfile )
+      439     :
+      440       define variable v-full-tbl-name  as character no-undo .
+      441       define variable bh_tbl-name      as handle    no-undo .
+      442       define variable v-tbl-name       as character no-undo .
+      443       define variable v-field-num      as integer   no-undo .
+      444       define variable v-count-fld      as integer   no-undo .
+      445       define variable v-inform         as character no-undo .
+      446       define variable v-ind            as integer   no-undo .
+      447       define variable v-idx-field-qnty as integer   no-undo .
+      448       define variable v-delim-key      as character no-undo .
+      449       if p-key-rec = ?
+      450         or p-key-rec = "":U
+      451       then do:
+      452         return error substitute( "&1 (gen-key-fv). Ошибка задания входных параметров. Не задан уникальный ключ.", vss-include-info0 ).
+      453       end.
+      454       assign
+      455         v-tbl-name      = entry( 1 , p-key-rec, chr(3) )
+      456         v-full-tbl-name = substitute( "ub.&1":U, v-tbl-name )
+      457       .
+      458       create buffer bh_tbl-name for table v-full-tbl-name no-error .
+      459       if error-status:error then return error substitute( "&1 (gen-key-fv). Ошибка задания входных параметров. Неверный уникальный ключ.", vss-include-info0 ).
+      460       assign
+      461         v-inform = bh_tbl-name:index-information(1)
+      462         v-ind    = 2
+      463       .
+      464       do while v-inform <> ? and entry( 3, v-inform, ",":U ) <> "1":U
+      465       on error undo, return error
+      466       :
+      467         assign
+      468           v-inform = bh_tbl-name:index-information( v-ind )
+      469           v-ind    = v-ind + 1
+      470         .
+      471       end.
+      472       if v-inform = ?
+      473         or LC( entry( 1, v-inform, ",":U ) ) = "default":U
+      474         or entry( 3, v-inform, ",":U ) <> "1":U
+      475       then do:
+      476         delete object bh_tbl-name no-error.
+      477         return error substitute( "&1. Таблица &2 не имеет первичного ключа в БД", vss-include-info0, v-tbl-name ).
+      478       end.
+      479       assign
+      480         v-idx-field-qnty = num-entries( v-inform ) - 4
+      481       .
+      482       if v-idx-field-qnty < 2 then do:
+      483         delete object bh_tbl-name no-error.
+      484         return error substitute( "&1. Определенный первичный индекс (&2) не содержит списка полей для таблицы &3", vss-include-info0, v-inform, v-tbl-name ).
+      485       end.
+      486       assign
+      487         p-field-list = "":U
+      488         p-value-list = "":U
+      489         v-delim-key  = "":U
+      490         v-field-num  = num-entries( p-key-rec, chr(3) ) - 1
+      491         v-count-fld  = 0
+      492       .
+      493       block_where:
+      494       do v-ind = 1 to v-idx-field-qnty by 2
+      495       on error undo, return error
+      496       :
+      497         assign
+      498           v-count-fld = v-count-fld + 1
+      499         .
+      500         if v-count-fld > v-field-num then do:
+      501           leave block_where.
+      502         end.
+      503         assign
+      504           p-field-list = p-field-list + v-delim-key + entry( 4 + v-ind, v-inform, ",":U )
+      505           p-value-list = p-value-list + v-delim-key + entry( v-count-fld + 1 , p-key-rec, chr(3) )
+      506         .
+      507         if v-ind = 1 then do:
+      508           assign
+      509             v-delim-key = chr(3)
+      510           .
+      511         end.
+      512       end.
+      513       delete object bh_tbl-name.
+      514       if v-count-fld <> v-field-num then do:
+      515         return error substitute( "&1. Не совпадает количество полей первичного ключа для таблицы &2 в БД", vss-include-info0, v-tbl-name ).
+      516       end.
+      517     end.
+      518   end procedure.
+      519   procedure gen-key-field :
+      520     define input  parameter p-table      as character no-undo .
+      521     define output parameter p-field-list as character no-undo .
+      522     do
+      523     on error  undo, return error substitute( "&1 (gen-key-fv). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+      524     on stop   undo, return error substitute( "&1 (gen-key-fv). stop", vss-workfile )
+      525     on endkey undo, return error substitute( "&1 (gen-key-fv). endkey", vss-workfile )
+      526     :
+      527       define variable v-full-tbl-name  as character no-undo .
+      528       define variable bh_tbl-name      as handle    no-undo .
+      529       define variable v-tbl-name       as character no-undo .
+      530       define variable v-field-num      as integer   no-undo .
+      531       define variable v-count-fld      as integer   no-undo .
+      532       define variable v-inform         as character no-undo .
+      533       define variable v-ind            as integer   no-undo .
+      534       define variable v-idx-field-qnty as integer   no-undo .
+      535       define variable v-delim-key      as character no-undo .
+      536       if p-table = ?
+      537         or p-table = "":U
+      538       then do:
+      539         return error substitute( "&1 (gen-key-fv). Ошибка задания входных параметров. Не задан таблица.", vss-include-info0 ).
+      540       end.
+      541       assign
+      542         v-tbl-name      = p-table
+      543         v-full-tbl-name = substitute( "ub.&1":U, v-tbl-name )
+      544       .
+      545       create buffer bh_tbl-name for table v-full-tbl-name no-error .
+      546       if error-status:error then return error substitute( "&1 (gen-key-fv). Ошибка задания входных параметров. Неверная таблица.", vss-include-info0 ).
+      547       assign
+      548         v-inform = bh_tbl-name:index-information(1)
+      549         v-ind    = 2
+      550       .
+      551       do while v-inform <> ? and entry( 3, v-inform, ",":U ) <> "1":U
+      552       on error undo, return error
+      553       :
+      554         assign
+      555           v-inform = bh_tbl-name:index-information( v-ind )
+      556           v-ind    = v-ind + 1
+      557         .
+      558       end.
+      559       if v-inform = ?
+      560         or LC( entry( 1, v-inform, ",":U ) ) = "default":U
+      561         or entry( 3, v-inform, ",":U ) <> "1":U
+      562       then do:
+      563         return error substitute( "&1. Таблица &2 не имеет первичного ключа в БД", vss-include-info0, v-tbl-name ).
+      564       end.
+      565       assign
+      566         v-idx-field-qnty = num-entries( v-inform ) - 4
+      567       .
+      568       if v-idx-field-qnty < 2 then do:
+      569         return error substitute( "&1. Определенный первичный индекс (&2) не содержит списка полей для таблицы &3", vss-include-info0, v-inform, v-tbl-name ).
+      570       end.
+      571       assign
+      572         p-field-list = "":U
+      573         v-delim-key  = "":U
+      574         v-count-fld  = 0
+      575       .
+      576       block_where:
+      577       do v-ind = 1 to v-idx-field-qnty by 2
+      578       on error undo, return error
+      579       :
+      580         assign
+      581           v-count-fld = v-count-fld + 1
+      582         .
+      583         p-field-list = p-field-list + v-delim-key + entry( 4 + v-ind, v-inform, ",":U ).
+      584         if v-ind = 1 then do:
+      585           assign
+      586             v-delim-key = chr(3)
+      587           .
+      588         end.
+      589       end.
+      590       delete object bh_tbl-name.
+      591     end.
+      592   end procedure.
+      593   define variable vss-include-info1 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+      594   procedure cur-time :
+      595      define output parameter p-today as date      no-undo .
+      596      define output parameter p-time  as integer   no-undo .
+      597     do
+      598     on error undo, return error
+      599     :
+      600       define variable v-date1 as date      no-undo .
+      601       define variable v-date2 as date      no-undo .
+      602       define variable v-time  as integer   no-undo .
+      603       assign
+      604         v-date1 = today
+      605         v-time  = time
+      606         v-date2 = today
+      607       .
+      608       if v-date1 <> v-date2
+      609       then do:
+      610         assign
+      611           v-date1 = today
+      612           v-time  = v-time
+      613         .
+      614       end.
+      615       assign
+      616         p-today = v-date1
+      617         p-time  = v-time
+      618       .
+      619     end.
+      620   end.
+      621   function cur-time-date returns character
+      622   :
+      623     return string(today, '99/99/9999':U) .
+      624   end.
+      625   function cur-time-mjd returns decimal
+      626   :
+      627     define variable v-date as date      no-undo .
+      628     define variable v-time as integer   no-undo .
+      629     run cur-time in this-procedure
+      630       (output v-date
+      631       ,output v-time
+      632       ) .
+      633     return integer(v-date) - 2400002 + (v-time / 86400) .
+      634   end.
+      635   function cur-time-get-ending-index returns integer
+      636   (input p-number as integer
+      637   )
+      638   :
+      639     if p-number < 0
+      640     or p-number = ?
+      641     then do:
+      642       return 1 .
+      643     end.
+      644     define variable v-rest as integer   no-undo .
+      645     assign
+      646       p-number = p-number modulo 100
+      647     .
+      648     if p-number < 20
+      649     then do:
+      650       assign
+      651         v-rest = p-number
+      652       .
+      653     end.
+      654     else do:
+      655       assign
+      656         v-rest = p-number modulo 10
+      657       .
+      658     end.
+      659     case v-rest :
+      660       when 1
+      661       then do:
+      662         return 2 .
+      663       end.
+      664       when 2 or
+      665       when 3 or
+      666       when 4
+      667       then do:
+      668         return 3 .
+      669       end.
+      670       otherwise do:
+      671         return 1 .
+      672       end.
+      673     end case .
+      674   end.
+      675   procedure cur-time-mjd-to-date :
+      676      define input  parameter i-mjd-diff as decimal no-undo.
+      677      define output parameter o-Date     as date    no-undo.
+      678      define output parameter o-Time     as integer no-undo.
+      679      define variable v-day-number as integer   no-undo .
+      680      if    i-mjd-diff < 0
+      681         or i-mjd-diff = ?
+      682      then do:
+      683         return "?" .
+      684      end.
+      685      assign
+      686         v-day-number = truncate(i-mjd-diff,0).
+      687         o-Date = date(v-day-number + 2400002).
+      688         o-Time = truncate((i-mjd-diff - v-day-number) * 86400, 0)
+      689     .
+      690   end.
+      691   function cur-time-mjd-to-string returns character
+      692   (input p-mjd-diff as decimal
+      693   )
+      694   :
+      695     define variable v-day-number as integer   no-undo .
+      696     define variable v-seconds    as integer   no-undo .
+      697     define variable v-hour       as integer   no-undo .
+      698     define variable v-min        as integer   no-undo .
+      699     define variable v-day-name    as character no-undo extent 3 initial [   "дней",    "день",     "дня" ] .
+      700     define variable v-hour-name   as character no-undo extent 3 initial [  "часов",     "час",    "часа" ] .
+      701     define variable v-min-name    as character no-undo extent 3 initial [  "минут",  "минута",  "минуты" ] .
+      702     define variable v-second-name as character no-undo extent 3 initial [ "секунд", "секунда", "секунды" ] .
+      703     if p-mjd-diff < 0
+      704     or p-mjd-diff = ?
+      705     then do:
+      706       return "?" .
+      707     end.
+      708     assign
+      709       v-day-number = integer(truncate(p-mjd-diff,0))
+      710       v-seconds    = truncate((p-mjd-diff - v-day-number) * 86400, 0)
+      711     .
+      712     if v-seconds > 86400
+      713     then do:
+      714       assign
+      715         v-seconds = 86400 - 1
+      716       .
+      717     end.
+      718     if v-seconds < 0
+      719     then do:
+      720       assign
+      721         v-seconds = 0
+      722       .
+      723     end.
+      724     assign
+      725       v-hour = truncate(v-seconds / 3600, 0)
+      726     .
+      727     assign
+      728       v-seconds = v-seconds modulo 3600
+      729     .
+      730     assign
+      731       v-min = truncate(v-seconds / 60, 0)
+      732     .
+      733     assign
+      734       v-seconds = v-seconds modulo 60
+      735     .
+      736     return
+      737         (if v-day-number <> 0
+      738           then string(v-day-number) + " " + v-day-name[cur-time-get-ending-index(v-day-number)] + " "
+      739           else ""
+      740         )
+      741       + (if v-day-number <> 0 or v-hour <> 0
+      742           then string(v-hour) + " " + v-hour-name[cur-time-get-ending-index(v-hour)] + " "
+      743           else ""
+      744         )
+      745       + (if v-day-number <> 0 or v-hour <> 0 or v-min <> 0
+      746           then string(v-min) + " " + v-min-name[cur-time-get-ending-index(v-min)] + " "
+      747           else ""
+      748         )
+      749       + string(v-seconds) + " " + v-second-name[cur-time-get-ending-index(v-seconds)]
+      750       .
+      751   end.
+      752   function cur-time-string returns character
+      753   :
+      754     define variable v-date as date      no-undo .
+      755     define variable v-time as integer   no-undo .
+      756     run cur-time in this-procedure
+      757       (output v-date
+      758       ,output v-time
+      759       ) .
+      760     return string(v-date, '99/99/9999':U) + ' ':u + string(v-time, 'HH:MM':U) .
+      761   end.
+      762   function cur-time-string-sec returns character
+      763   :
+      764     define variable v-date as date      no-undo .
+      765     define variable v-time as integer   no-undo .
+      766     run cur-time in this-procedure
+      767       (output v-date
+      768       ,output v-time
+      769       ) .
+      770     return string(v-date, '99/99/9999':U) + ' ':u + string(v-time, 'HH:MM:SS':U) .
+      771   end.
+      772   function cur-time-custom  returns character
+      773   (input p-prefix as character
+      774   ,input p-date-format as character
+      775   ,input p-delimiter as character
+      776   ,input p-time-format as character
+      777   ,input p-suffix as character
+      778   )
+      779   :
+      780     define variable v-date as date      no-undo .
+      781     define variable v-time as integer   no-undo .
+      782     run cur-time in this-procedure
+      783       (output v-date
+      784       ,output v-time
+      785       ) .
+      786     return
+      787       p-prefix
+      788       + string(v-date, p-date-format)
+      789       + p-delimiter
+      790       + string(v-time, p-time-format)
+      791       + p-suffix
+      792       .
+      793   end.
+      794   function cur-time-print  returns character
+      795   :
+      796     define variable v-date as date      no-undo .
+      797     define variable v-time as integer   no-undo .
+      798     run cur-time in this-procedure
+      799       (output v-date
+      800       ,output v-time
+      801       ) .
+      802     return "Дата печати : " + string(v-date, '99.99.9999':U) + ' , ':U + string(v-time, 'HH:MM':U) .
+      803   end.
+      804   function cur-time-datetime returns datetime
+      805   :
+      806     define variable v-char as character no-undo .
+      807     define variable v-datetime as datetime no-undo .
+      808     v-char = cur-time-string().
+      809     v-datetime = datetime(v-char).
+      810     return  v-datetime.
+      811   end.
+      812   function cur-time-string-msec returns character
+      813   :
+      814     define variable v-date as datetime  no-undo .
+      815     v-date = now.
+      816     return string(v-date) .
+      817   end.
+      818   define variable vss-include-info2 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+      819   define variable vss-include-info3 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+      820   define new global shared variable g#lib-nws as handle no-undo .
+      821   procedure goodsh_write-goods-proc  :
+      822   define parameter buffer buf_goods for ub.goods .
+      823   define input parameter p-action as integer no-undo .
+      824   define input parameter p-source-type like ub.c-gds-hist.source-type no-undo .
+      825   define input parameter p-source-ref  like ub.c-gds-hist.source-ref no-undo .
+      826   define variable v-date as date      no-undo.
+      827   define variable v-time  as integer   no-undo.
+      828   define buffer buf_c-gds-hist for ub.c-gds-hist.
+      829   define buffer buf_c-goods for ub.c-goods.
+      830     do
+      831     on error undo, return error
+      832     :
+      833       if not available buf_goods then do:
+      834         undo, return error (vss-workfile + chr(32) + vss-revision + chr(32) + vss-description  + chr(10) +
+      835                       "Ошибка задания входных параметров:Не определен товар" ).
+      836       end.
+      837       if g#news then do:
+      838         define variable v-send as integer no-undo .
+      839         v-send = integer('0':U).
+      840   define variable vss-include-info4 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+      841   if (valid-handle(g#lib-nws) <> true) then do:   run nws/lib-nws.p persistent no-error .   if error-status :error or (valid-handle(g#lib-nws) <> true) then do:     message       "Error starting nws/lib-nws.p" skip       g#lib-nws skip       g#lib-nws :type skip       g#lib-nws :file-name skip       error-status :get-message(1) skip       return-value skip       view-as alert-box error .     stop .   end. end. run lib-nws_get-hn-option in g#lib-nws
+      842     (input  g#db-num
+      843     ,input  'goods':U
+      844     ,input  0
+      845     ,input  '':U
+      846     ,input  0
+      847     ,input  '':U
+      848     ,input  '':U
+      849     ,input  '':U
+      850     ,input  0
+      851     ,input  0
+      852     ,input  0
+      853     ,input  'nws-to-hist'
+      854     ,output v-send
+      855     ) no-error .
+      856         if v-send < 0 then return.
+      857       end.
+      858       run cur-time in this-procedure(output v-date, output v-time).
+      859       create buf_c-goods.
+      860       buffer-copy buf_goods to buf_c-goods
+      861       assign
+      862       buf_c-goods.gds-code             = buf_goods.gds-code
+      863       buf_c-goods.chip-num           = next-value (s-gds-chip, ub)
+      864       buf_c-goods.corr-time          = v-time
+      865       buf_c-goods.corr-user-db-num   = g#db-num
+      866       buf_c-goods.corr-user-name     = (if g#news then (chr(4) +  'СПН':U)
+      867                                         else (if g#esys
+      868                                               then (chr(4) +  'ВС':U)
+      869                                               else g#userid)
+      870                                               )
+      871       buf_c-goods.corr-date          = v-date
+      872       .
+      873       create buf_c-gds-hist.
+      874       buffer-copy buf_c-goods to buf_c-gds-hist
+      875       assign
+      876       buf_c-gds-hist.action =  p-action
+      877       buf_c-gds-hist.subject = 'goods':U
+      878       buf_c-gds-hist.is-news = g#news
+      879       buf_c-gds-hist.source-type = p-source-type
+      880       buf_c-gds-hist.source-ref = p-source-ref
+      881       .
+      882     end.
+      883   end procedure.
+      884   define variable vss-include-info5 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+      885   define variable v-waitfram-action01         as character   no-undo .
+      886   define variable v-waitfram-action02         as character   no-undo .
+      887   define variable v-waitfram-action03         as character   no-undo .
+      888   define variable mWaitFramTextBeg            as character   no-undo.
+      889   define variable mWaitFramTextEnd            as character   no-undo.
+      890   define variable mWaitFramView               as logical     no-undo.
+      891   define variable mWaitProcEvent              as logical     no-undo init yes.
+      892   define variable mWaitFramInterval           as integer     no-undo init 1 .
+      893   define variable mWaitFramStop               as logical     no-undo.
+      894   define variable mWaitFramStopUser           as logical     no-undo.
+      895   define variable mWaitFramStopTimeOut        as logical     no-undo.
+      896   define variable mWaitFramStartProc          as datetime-tz no-undo.
+      897   define variable mWaitFramTimeOut            as decimal     no-undo init ?.
+      898   define button B-WaitFramStop auto-end-key
+      899        label "Стоп"
+      900        size 10 by 1 tooltip "Остоновить процесс".
+      901   define button B-viewProcInfo
+      902        label "Информация"
+      903        size 15 by 1 tooltip "Информация о процесс".
+      904   define frame waitfram
+      905     v-waitfram-action01 format "x(72)" no-label skip
+      906     v-waitfram-action02 format "x(72)" no-label skip
+      907     v-waitfram-action03 format "x(72)" no-label skip
+      908     B-viewProcInfo
+      909     B-WaitFramStop at row 4 col 30
+      910     with view-as dialog-box side-labels three-d cancel-button B-WaitFramStop
+      911     .
+      912   define new global shared variable mBatchMode as logical no-undo init ?.
+      913   define variable mFramBachModHandle as handle no-undo.
+      914   mFramBachModHandle = frame waitfram:handle.
+      915   define variable mFameOldVis as logical no-undo.
+      916   define variable mVisCUrentVin as logical no-undo.
+      917   if session:batch-mode
+      918   then
+      919      mBatchMode = yes.
+      920   if mBatchMode = ? then do:
+      921     mVisCUrentVin = current-window:visible.
+      922     mFameOldVis = mFramBachModHandle:visible.
+      923     mFramBachModHandle:visible  = yes.
+      924     mBatchMode = mFramBachModHandle:visible ne yes.
+      925     mFramBachModHandle:visible = mFameOldVis.
+      926     current-window:visible = mVisCUrentVin.
+      927   end.
+      928    if  log-manager:logfile-name ne ?
+      929     then DO:
+      930         log-manager:write-message("Logname=" + log-manager:logfile-name , "frameRepError").
+      931         log-manager:write-message("Batch-mod=" + string(session:batch-mode) , "frameRepError").
+      932         log-manager:write-message("visible-frame-mod=" + string(mFramBachModHandle:visible), "frameRepError").
+      933     end.
+      934   on choose of B-WaitFramStop in frame waitfram
+      935   do:
+      936     mWaitFramStop = yes.
+      937     mWaitFramStopUser = yes.
+      938   end.
+      939   function waitfram-check-timeout returns logical():
+      940      define variable vtime as int64 no-undo.
+      941      if mWaitFramStopTimeOut
+      942      then
+      943         return yes.
+      944      vtime = ( now - mWaitFramStartProc ) / 1000 .
+      945      if     mWaitFramTimeOut ne ?
+      946         and mWaitFramTimeOut ne 0
+      947         and mWaitFramTimeOut lt vtime
+      948      then do:
+      949         mWaitFramStopTimeOut = yes.
+      950      end.
+      951      return mWaitFramStopTimeOut.
+      952   end.
+      953   procedure waitfram-hide :
+      954     if not session:batch-mode
+      955     then do
+      956     on error undo, return error return-value
+      957     :
+      958       pause 0 before-hide .
+      959       if not mBatchMode then
+      960         hide frame waitfram .
+      961     if     not mWaitFramView
+      962        and mWaitProcEvent
+      963     then
+      964       process events .
+      965     end.
+      966   end procedure.
+      967   procedure waitfram-show :
+      968     define input  parameter p-message as character no-undo .
+      969     define variable v-left-margin as integer   no-undo .
+      970     if not session:batch-mode
+      971     then do
+      972     on error undo, return error return-value
+      973     :
+      974       if length(p-message) <= 70 then do:
+      975         assign
+      976           v-left-margin = integer((70 - length(p-message)) / 2)
+      977         .
+      978         assign
+      979           v-left-margin = max(0, v-left-margin - (v-left-margin mod 5))
+      980         .
+      981         assign
+      982           v-waitfram-action01 = " "
+      983           v-waitfram-action02 = " "
+      984                                    + fill(" ", v-left-margin)
+      985                                    + p-message
+      986           v-waitfram-action03 = " "
+      987         .
+      988       end.
+      989       else do:
+      990         define variable vRindex1 as integer no-undo.
+      991         define variable vRindex2 as integer no-undo.
+      992         vRindex1 = r-index(p-message," ",70).
+      993         if vRindex1 = 0
+      994         then
+      995            vRindex1 = 70.
+      996         if length(p-message)  <= vRindex1 + 70 then do:
+      997           assign
+      998             v-waitfram-action01 = " "
+      999             v-waitfram-action02 = " " + substring(p-message,   1          , vRindex1)
+     1000             v-waitfram-action03 = " " + substring(p-message,  vRindex1 + 1, 70      )
+     1001           .
+     1002         end.
+     1003         else do:
+     1004           vRindex2 = r-index(p-message," ",vRindex1 + 70).
+     1005           if vRindex2 <= vRindex1
+     1006           then
+     1007              vRindex2 = vRindex1 + 70.
+     1008           assign
+     1009             v-waitfram-action01 = " " + substring(p-message,   1          , vRindex1)
+     1010             v-waitfram-action02 = " " + substring(p-message,  vRindex1 + 1, vRindex2 - vRindex1 )
+     1011             v-waitfram-action03 = " " + substring(p-message,  vRindex2 + 1, 70)
+     1012           .
+     1013         end.
+     1014       end.
+     1015       B-viewProcInfo:visible   in frame waitfram = no.
+     1016       B-viewProcInfo:sensitive in frame waitfram = no.
+     1017       B-WaitFramStop:visible   in frame waitfram = if not mBatchMode and mWaitFramView then yes else no .
+     1018       B-WaitFramStop:sensitive in frame waitfram = if not mBatchMode and mWaitFramView then yes else no .
+     1019       if  (   mWaitFramView
+     1020          or  mWaitProcEvent)
+     1021          and not mBatchMode
+     1022       then
+     1023          display
+     1024             v-waitfram-action01 skip
+     1025             v-waitfram-action02 skip
+     1026             v-waitfram-action03 skip
+     1027          with frame waitfram .
+     1028       if     mWaitFramView
+     1029          then do:
+     1030             if     mWaitFramInterval ne ?
+     1031                and not mBatchMode
+     1032             then
+     1033                wait-for go of frame waitfram pause mWaitFramInterval.
+     1034          end.
+     1035          else
+     1036             if     mWaitProcEvent
+     1037                and not mBatchMode
+     1038             then
+     1039                process events .
+     1040     end.
+     1041   end procedure.
+     1042      procedure waitfram-show-this:
+     1043         define input  parameter iInterval as int64 no-undo.
+     1044         define variable vtime as int64 no-undo.
+     1045         vtime = ( now - mWaitFramStartProc  ) / 1000 .
+     1046         mWaitFramInterval = iInterval.
+     1047         run waitfram-show (substitute("&1&2 &3&4" ,
+     1048                                       mWaitFramTextBeg ,
+     1049                                       if vtime eq ? then "" else substitute (" Прошло: &1 сек" , string( vtime)),
+     1050                                       if mWaitFramTimeOut ne 0 and mWaitFramTimeOut ne ? then " из " + string(mWaitFramTimeOut) + " сек. " else "",
+     1051                                       mWaitFramTextEnd
+     1052                                      )
+     1053                           ).
+     1054      end.
+     1055      procedure WaitFramRunPause:
+     1056         define input  parameter iInterval as dec no-undo.
+     1057         define variable vStart  as datetime-tz no-undo.
+     1058         define variable vend    as datetime-tz no-undo.
+     1059         define variable vint as int64 no-undo.
+     1060         define variable vOk as logical no-undo.
+     1061         vStart = now.
+     1062         vend   = vStart.
+     1063         publish "WaitFramPause" (iInterval,output vOk).
+     1064         vend   =  now.
+     1065         vint = vend - vStart.
+     1066         vint = iInterval - vint / 1000.
+     1067         if     not mWaitFramStop
+     1068            and (   vint > 0
+     1069                 or (    not vOk
+     1070                     and iInterval eq ?
+     1071                     )
+     1072                 )
+     1073         then
+     1074            run waitfram-show-this (iInterval).
+     1075         vend   =  now.
+     1076         vint = vend - vStart.
+     1077         vint = iInterval - vint / 1000.
+     1078         if     not mWaitFramStop
+     1079            and vint > 0
+     1080         then do:
+     1081            run gbl/pause.p (vint * 1000).
+     1082         end.
+     1083         if iInterval ne ?
+     1084         then
+     1085            publish "WaitFramStop".
+     1086         waitfram-check-timeout().
+     1087      end.
+     1088      procedure WaitFramWaitFor:
+     1089         define input  parameter iInterval as dec no-undo.
+     1090         assign
+     1091            mWaitFramStartProc   = now
+     1092            mWaitFramStopUser    = no
+     1093            mWaitFramStopTimeOut = no
+     1094         .
+     1095         block-wait:
+     1096         do while not mWaitFramStop:
+     1097            run WaitFramRunPause (iInterval).
+     1098            if  waitfram-check-timeout()
+     1099            then do:
+     1100               leave block-wait.
+     1101            end.
+     1102         end.
+     1103         run waitfram-hide.
+     1104      end.
+     1105   procedure waitfram-join :
+     1106     define input  parameter p-line-1  as character no-undo .
+     1107     define input  parameter p-line-2  as character no-undo .
+     1108     define input  parameter p-line-3  as character no-undo .
+     1109     define output parameter p-message as character no-undo .
+     1110     do
+     1111     on error undo, return error return-value
+     1112     :
+     1113       assign
+     1114         p-message = substring(p-line-1 + fill(' ', 70), 1, 70)
+     1115                   + substring(p-line-2 + fill(' ', 70), 1, 70)
+     1116                   + substring(p-line-3 + fill(' ', 70), 1, 70)
+     1117       .
+     1118     end.
+     1119   end procedure.
+     1120   function waitfram-join-function returns character
+     1121     (input p-line-1 as character
+     1122     ,input p-line-2 as character
+     1123     ,input p-line-3 as character
+     1124     ).
+     1125     define variable v-message as character no-undo .
+     1126     run waitfram-join in this-procedure
+     1127       (input  p-line-1
+     1128       ,input  p-line-2
+     1129       ,input  p-line-3
+     1130       ,output v-message
+     1131       ) .
+     1132     return v-message .
+     1133   end function .
+     1134   define variable attach-list as character no-undo initial '~
+     1135   abc-analysis-attr~
+     1136   ,abc-analysis-doc~
+     1137   ,abc-analysis-gds-obj~
+     1138   ,abc-analysis-gds-obj-attr~
+     1139   ,abc-analysis-goods~
+     1140   ,abc-analysis-goods-attr~
+     1141   ,abc-analysis-grp~
+     1142   ,abc-analysis-obj~
+     1143   ,abc-analysis-period~
+     1144   ,abc-analysis-prod~
+     1145   ,abcxyz-analysis-attr~
+     1146   ,abcxyz-analysis-goods~
+     1147   ,abcxyz-analysis-goods-attr~
+     1148   ,add-line~
+     1149   ,add-trn~
+     1150   ,add-trn-attr~
+     1151   ,arh-trn-doc-contract~
+     1152   ,c-buyer-in-buyer-group~
+     1153   ,c-buyer-group~
+     1154   ,c-pl-gds-obj~
+     1155   ,c-sht-hist~
+     1156   ,cd-doc-line~
+     1157   ,c-cd-doc-line~
+     1158   ,chk-discnt~
+     1159   ,chk-discnt-attr~
+     1160   ,c-chk-discnt~
+     1161   ,chk-doc~
+     1162   ,chk-doc-attr~
+     1163   ,c-chk-doc-attr~
+     1164   ,chk-gds~
+     1165   ,chk-gds-attr~
+     1166   ,marking-chk~
+     1167   ,c-marking-chk~
+     1168   ,c-marking-attr~
+     1169   ,c-chk-gds~
+     1170   ,chk-pay~
+     1171   ,chk-gds-attr~
+     1172   ,chk-pay-attr~
+     1173   ,c-chk-pay~
+     1174   ,contract-line~
+     1175   ,contract-specif-attr~
+     1176   ,c-contract-line~
+     1177   ,db-grp-obj-price~
+     1178   ,c-db-grp-obj-price~
+     1179   ,doc-abc-def-doc~
+     1180   ,doc-abc-def-obj~
+     1181   ,c-doc-attr~
+     1182   ,doc-fbr-gds~
+     1183   ,c-doc-fbr-gds~
+     1184   ,doc-line~
+     1185   ,c-doc-line~
+     1186   ,doc-line-attr~
+     1187   ,c-doc-line-attr~
+     1188   ,doc-line-sum~
+     1189   ,c-doc-line-sum~
+     1190   ,doc-pl~
+     1191   ,c-doc-pl~
+     1192   ,doc-pl-pump~
+     1193   ,c-doc-pl-pump~
+     1194   ,doc-prts~
+     1195   ,c-doc-prts~
+     1196   ,doc-xyz-def-doc~
+     1197   ,doc-xyz-def-obj~
+     1198   ,esys-route-dump~
+     1199   ,factur-connect-line~
+     1200   ,fbr-line~
+     1201   ,c-fbr-line~
+     1202   ,fbr-pln-line~
+     1203   ,c-fbr-pln-line~
+     1204   ,c-fin-code-an-uchet~
+     1205   ,c-fin-code-cel-nazn~
+     1206   ,c-fin-code-cor-acc~
+     1207   ,fin-doc-attr~
+     1208   ,c-fin-doc-attr~
+     1209   ,fin-doc-tax~
+     1210   ,c-fin-doc-tax~
+     1211   ,fin-gds-part~
+     1212   ,c-fin-gds-part~
+     1213   ,fin-ob-attr~
+     1214   ,c-fin-ob-attr~
+     1215   ,fin-ob-tax~
+     1216   ,c-fin-ob-tax~
+     1217   ,fin-ob-tax-before~
+     1218   ,fin-ob-trn~
+     1219   ,fin-statement-attr~
+     1220   ,c-fin-statement-attr~
+     1221   ,fin-statement-line~
+     1222   ,c-fin-statement-line~
+     1223   ,gds-dtl~
+     1224   ,c-gds-dtl~
+     1225   ,c-global-state~
+     1226   ,global-state-attr~
+     1227   ,c-global-state-attr~
+     1228   ,host-grp-obj-price~
+     1229   ,c-host-grp-obj-price~
+     1230   ,icnt-line~
+     1231   ,inkas-pay~
+     1232   ,c-inkas-pay~
+     1233   ,inkas-pay-desk~
+     1234   ,c-inkas-pay-desk~
+     1235   ,inkas-pay-wth~
+     1236   ,c-inkas-pay-wth~
+     1237   ,inv-doc~
+     1238   ,inv-line~
+     1239   ,c-inv-line~
+     1240   ,layout-elem-rule~
+     1241   ,obj-grp-obj-price~
+     1242   ,c-obj-grp-obj-price~
+     1243   ,ord-cons-attr~
+     1244   ,ord-cons-line-attr~
+     1245   ,ord-doc-attr~
+     1246   ,c-ord-doc-attr~
+     1247   ,ord-dtl~
+     1248   ,c-ord-dtl~
+     1249   ,ord-dtl-cons~
+     1250   ,ord-dtl-rcv~
+     1251   ,ord-gds-cons~
+     1252   ,ord-line~
+     1253   ,c-ord-line~
+     1254   ,ord-line-attr~
+     1255   ,c-ord-line-attr~
+     1256   ,ord-line-rcv~
+     1257   ,ord-rcv-attr~
+     1258   ,ord-rcv-line-attr~
+     1259   ,c-parts~
+     1260   ,c-parts-attr~
+     1261   ,parts-root~
+     1262   ,c-parts-root~
+     1263   ,esys-pck-keys~
+     1264   ,c-price-doc-forming~
+     1265   ,price-doc-forming-attr~
+     1266   ,c-price-doc-forming-attr~
+     1267   ,price-doc-forming-gds~
+     1268   ,c-price-doc-forming-gds~
+     1269   ,price-doc-forming-gdsattr~
+     1270   ,c-price-doc-forming-gdsattr~
+     1271   ,price-doc-forming-gds-qnty~
+     1272   ,c-price-doc-forming-gds-qnty~
+     1273   ,price-doc-forming-gds-sum~
+     1274   ,c-price-doc-forming-gds-sum~
+     1275   ,price-doc-forming-gds-tnv~
+     1276   ,c-price-doc-forming-gds-tnv~
+     1277   ,price-list~
+     1278   ,c-price-list~
+     1279   ,price-list-attr~
+     1280   ,c-price-list-attr~
+     1281   ,price-list-type-attr~
+     1282   ,c-price-list-type-attr~
+     1283   ,price-list-type-cash-pay~
+     1284   ,c-price-list-type-cash-pay~
+     1285   ,price-list-type-cassa~
+     1286   ,c-price-list-type-cassa~
+     1287   ,price-list-type-gds-grp~
+     1288   ,c-price-list-type-gds-grp~
+     1289   ,price-list-type-pay-type~
+     1290   ,c-price-list-type-pay-type~
+     1291   ,c-qnty-group~
+     1292   ,qnty-in-qnty-group~
+     1293   ,c-qnty-in-qnty-group~
+     1294   ,rang-abc-def-obj~
+     1295   ,rang-xyz-def-obj~
+     1296   ,rule-i-script~
+     1297   ,rule-script~
+     1298   ,rule-trans-memo~
+     1299   ,rvs-line~
+     1300   ,rvs-line-attr~
+     1301   ,c-rvs-line~
+     1302   ,rvs-line-pump~
+     1303   ,c-rvs-line-pump~
+     1304   ,rvs-pump~
+     1305   ,sale-doc~
+     1306   ,c-sale-doc~
+     1307   ,schet-fact-line~
+     1308   ,c-schet-fact-line~
+     1309   ,shift-cash~
+     1310   ,c-shift-obj~
+     1311   ,shift-staff~
+     1312   ,c-shift-staff~
+     1313   ,shift-attr~
+     1314   ,c-shift-attr~
+     1315   ,stop-list-line~
+     1316   ,c-sum-group~
+     1317   ,sum-in-sum-group~
+     1318   ,c-sum-in-sum-group~
+     1319   ,c-turnover-group~
+     1320   ,tnv-in-turnover-group~
+     1321   ,c-tnv-in-turnover-group~
+     1322   ,trn-doc-sum~
+     1323   ,c-trn-doc-sum~
+     1324   ,c-trn-reason~
+     1325   ,trn-reason-host~
+     1326   ,c-trn-reason-host~
+     1327   ,trn-reason-obj~
+     1328   ,c-trn-reason-obj~
+     1329   ,trn-rsn-attr~
+     1330   ,c-trn-rsn-attr~
+     1331   ,turnover-buyer~
+     1332   ,turnover-buyer-attr~
+     1333   ,turnover-buyer-gds~
+     1334   ,turnover-buyer-gds-attr~
+     1335   ,wi-mode~
+     1336   ,wth-dtl~
+     1337   ,c-wth-dtl~
+     1338   ,wth-line~
+     1339   ,c-wth-line~
+     1340   ,wth-parts~
+     1341   ,c-wth-parts~
+     1342   ,xyz-analysis-attr~
+     1343   ,xyz-analysis-doc~
+     1344   ,xyz-analysis-gds-obj~
+     1345   ,xyz-analysis-gds-obj-attr~
+     1346   ,xyz-analysis-goods~
+     1347   ,xyz-analysis-goods-attr~
+     1348   ,xyz-analysis-obj~
+     1349   ,xyz-analysis-period~
+     1350   ,utd-lines~
+     1351   ,utd-marking-lines~
+     1352   ,utd-err~
+     1353   ,utd-attr~
+     1354   ,utd-lines-attr~
+     1355   ,utd-marking-lines-attr~
+     1356   ,utd-err-attr~
+     1357   ,marking~
+     1358   ,marking-lines~
+     1359   ,order-doc~
+     1360   ,order-line~
+     1361   ,reportShift~
+     1362   ,shift-param~
+     1363   ,susp-chk~
+     1364   ,shift-diff~
+     1365   ':U .
+     1366   define variable news-list as character no-undo initial '~
+     1367   abc-analysis~
+     1368   ,abcxyz-analysis~
+     1369   ,add-doc~
+     1370   ,action-post~
+     1371   ,action-post-host~
+     1372   ,action-post-menu-group~
+     1373   ,action-post-obj~
+     1374   ,action-post-role~
+     1375   ,action-post-user-login~
+     1376   ,action-role~
+     1377   ,c-action-role~
+     1378   ,action-role-item~
+     1379   ,c-action-role-item~
+     1380   ,action-role-item-gds~
+     1381   ,action-role-item-gds-grp~
+     1382   ,alc-sale-lic~
+     1383   ,c-alc-sale-lic~
+     1384   ,alc-sale-lic-attr~
+     1385   ,c-alc-sale-lic-attr~
+     1386   ,alc-sale-lic-type~
+     1387   ,c-alc-sale-lic-type~
+     1388   ,alc-supp-lic~
+     1389   ,c-alc-supp-lic~
+     1390   ,alc-supp-lic-attr~
+     1391   ,c-alc-supp-lic-attr~
+     1392   ,alc-supp-lic-type~
+     1393   ,c-alc-supp-lic-type~
+     1394   ,alc-type~
+     1395   ,c-alc-type~
+     1396   ,alc-type-attr~
+     1397   ,c-alc-type-attr~
+     1398   ,alc-type-gds~
+     1399   ,c-alc-type-gds~
+     1400   ,arh-fin-doc-an~
+     1401   ,arh-fin-doc-an-nal~
+     1402   ,arh-fin-doc-c-schet-tax-nal~
+     1403   ,arh-fin-doc-contr-schet~
+     1404   ,arh-fin-doc-contr-schet-nal~
+     1405   ,arh-fin-doc-contr-schet-tax~
+     1406   ,arh-fin-doc-schet~
+     1407   ,arh-fin-doc-schet-nal~
+     1408   ,arh-fin-doc-schet-tax~
+     1409   ,arh-fin-doc-schet-tax-nal~
+     1410   ,arh-fin-doc-contr-schet-obj~
+     1411   ,arh-fin-doc-contr-s-nal-obj~
+     1412   ,arh-fin-doc-contr-s-tax-obj~
+     1413   ,arh-fin-doc-c-s-tax-nal-obj~
+     1414   ,arh-fin-doc-schet-obj~
+     1415   ,arh-fin-doc-schet-nal-obj~
+     1416   ,arh-fin-ob-contr~
+     1417   ,attr-prop~
+     1418   ,auto-tank~
+     1419   ,c-auto-tank~
+     1420   ,auto-tank-meas~
+     1421   ,auto-tank-attr~
+     1422   ,auto-section~
+     1423   ,c-auto-section~
+     1424   ,auto-section-attr~
+     1425   ,c-auto-section-attr~
+     1426   ,auto-section-table~
+     1427   ,c-auto-section-table~
+     1428   ,bar-code~
+     1429   ,c-bar-code~
+     1430   ,bar-code-attr~
+     1431   ,c-bar-code-attr~
+     1432   ,bar-code-obj-attr~
+     1433   ,c-bar-code-obj-attr~
+     1434   ,blob-bind~
+     1435   ,buyer-group~
+     1436   ,buyer-in-buyer-group~
+     1437   ,c-cli-hist~
+     1438   ,c-dc-hist~
+     1439   ,c-fbr-gds-grp-hist~
+     1440   ,c-gds-grp-hist~
+     1441   ,c-gds-hist~
+     1442   ,c-nzl-hist~
+     1443   ,c-plc-hist~
+     1444   ,c-pmp-hist~
+     1445   ,c-recipe-hist~
+     1446   ,c-table-bind~
+     1447   ,c-tax-hist~
+     1448   ,c-usr-hist~
+     1449   ,c-wth-hist~
+     1450   ,cash-desk~
+     1451   ,c-cash-desk~
+     1452   ,cash-desk-attr~
+     1453   ,c-cash-desk-attr~
+     1454   ,cash-pay~
+     1455   ,c-cash-pay~
+     1456   ,cash-pay-attr~
+     1457   ,c-cash-pay-attr~
+     1458   ,cd-clu~
+     1459   ,c-cd-clu~
+     1460   ,cd-dlu~
+     1461   ,c-cd-dlu~
+     1462   ,cd-doc~
+     1463   ,c-cd-doc~
+     1464   ,cd-events~
+     1465   ,cd-events-attr~
+     1466   ,cd-event-log~
+     1467   ,cd-event-log-attr~
+     1468   ,cd-grp~
+     1469   ,c-cd-grp~
+     1470   ,cd-plu~
+     1471   ,c-cd-plu~
+     1472   ,c-chk-doc~
+     1473   ,cd-trans~
+     1474   ,cd-video-link~
+     1475   ,cd-video-link-attr~
+     1476   ,cli-art~
+     1477   ,cli-gds~
+     1478   ,cli-grp~
+     1479   ,c-cli-grp~
+     1480   ,clients~
+     1481   ,c-clients~
+     1482   ,clients-attr~
+     1483   ,c-clients-attr~
+     1484   ,clob-bind~
+     1485   ,code-range~
+     1486   ,condition-keeping~
+     1487   ,c-condition-keeping~
+     1488   ,config~
+     1489   ,c-config~
+     1490   ,contract~
+     1491   ,c-contract~
+     1492   ,contract-attr~
+     1493   ,contract-specif~
+     1494   ,c-contract-specif~
+     1495   ,country~
+     1496   ,c-country~
+     1497   ,criterion-analysis~
+     1498   ,cshr-month~
+     1499   ,curr-accnt~
+     1500   ,c-curr-accnt~
+     1501   ,curr-bank~
+     1502   ,c-curr-bank~
+     1503   ,curr-shop~
+     1504   ,currency~
+     1505   ,custom-labels~
+     1506   ,datatype-exp~
+     1507   ,datatype-exp-attr~
+     1508   ,datatype-imp~
+     1509   ,datatype-imp-attr~
+     1510   ,datatype-table~
+     1511   ,datatype-table-exp~
+     1512   ,datatype-table-field~
+     1513   ,datatype-table-field-exp~
+     1514   ,datatype-table-field-imp~
+     1515   ,datatype-table-imp~
+     1516   ,db~
+     1517   ,c-db~
+     1518   ,db-attr~
+     1519   ,db-info~
+     1520   ,db-status~
+     1521   ,deliv-type-cond-keep~
+     1522   ,c-deliv-type-cond-keep~
+     1523   ,delivery-subject~
+     1524   ,c-delivery-subject~
+     1525   ,delivery-type~
+     1526   ,c-delivery-type~
+     1527   ,delivery-type-subject~
+     1528   ,c-delivery-type-subject~
+     1529   ,dis-card~
+     1530   ,c-dis-card~
+     1531   ,dis-card-long~
+     1532   ,c-dis-card-long~
+     1533   ,dis-card-mask~
+     1534   ,c-dis-card-mask~
+     1535   ,dis-card-mask-attr~
+     1536   ,c-dis-card-mask-attr~
+     1537   ,dis-card-property~
+     1538   ,c-dis-card-property~
+     1539   ,dis-card-type~
+     1540   ,c-dis-card-type~
+     1541   ,dis-card-type-attr~
+     1542   ,c-dis-card-type-attr~
+     1543   ,dis-cfg-rule~
+     1544   ,c-dis-cfg-rule~
+     1545   ,dis-cp-rule~
+     1546   ,c-dis-cp-rule~
+     1547   ,dis-dc-rule~
+     1548   ,c-dis-dc-rule~
+     1549   ,dis-dct-rule~
+     1550   ,c-dis-dct-rule~
+     1551   ,dis-gds-rule~
+     1552   ,c-dis-gds-rule~
+     1553   ,dis-gds-rule-attr~
+     1554   ,dis-grp-rule~
+     1555   ,c-dis-grp-rule~
+     1556   ,dis-host~
+     1557   ,c-dis-host~
+     1558   ,dis-obj~
+     1559   ,c-dis-obj~
+     1560   ,dis-rule~
+     1561   ,c-dis-rule~
+     1562   ,dis-some-rule~
+     1563   ,c-dis-some-rule~
+     1564   ,dis-thbj-rule~
+     1565   ,c-dis-thbj-rule~
+     1566   ,dis-time-rule~
+     1567   ,c-dis-time-rule~
+     1568   ,doc-abc-def~
+     1569   ,doc-attr~
+     1570   ,doc-xyz-def~
+     1571   ,drt-prop~
+     1572   ,c-drt-prop~
+     1573   ,edi-status~
+     1574   ,esys-all-attr~
+     1575   ,esys-datatype-exp~
+     1576   ,c-esys-datatype-exp~
+     1577   ,esys-datatype-imp~
+     1578   ,c-esys-datatype-imp~
+     1579   ,esys-pck-rcvd~
+     1580   ,esys-pck-rcvd-err~
+     1581   ,esys-pck-sent~
+     1582   ,esys-route~
+     1583   ,ex-mark~
+     1584   ,c-ex-mark~
+     1585   ,ext-artic~
+     1586   ,c-ext-artic~
+     1587   ,ext-artic-attr~
+     1588   ,c-ext-artic-attr~
+     1589   ,ext-classif~
+     1590   ,c-ext-classif~
+     1591   ,ext-file~
+     1592   ,ext-file-line~
+     1593   ,ext-file-par~
+     1594   ,ext-system~
+     1595   ,c-ext-system~
+     1596   ,ext-system-attr~
+     1597   ,factur-connect~
+     1598   ,fbr-doc~
+     1599   ,c-fbr-doc~
+     1600   ,fbr-gds-grp~
+     1601   ,c-fbr-gds-grp~
+     1602   ,fbr-gds-grp-attr~
+     1603   ,c-fbr-gds-grp-attr~
+     1604   ,fbr-gds-obj~
+     1605   ,c-fbr-gds-obj~
+     1606   ,fbr-history~
+     1607   ,fbr-pln~
+     1608   ,c-fbr-pln~
+     1609   ,fbr-prn~
+     1610   ,c-fbr-prn~
+     1611   ,fbr-prn-gds~
+     1612   ,c-fbr-prn-gds~
+     1613   ,fbr-prn-grp~
+     1614   ,c-fbr-prn-grp~
+     1615   ,fbr-recipe~
+     1616   ,fbr-recipe-gds~
+     1617   ,fin-bank~
+     1618   ,c-fin-bank~
+     1619   ,fin-code-an-uchet~
+     1620   ,fin-code-cel-nazn~
+     1621   ,fin-code-cor-acc~
+     1622   ,fin-connect~
+     1623   ,fin-doc~
+     1624   ,c-fin-doc~
+     1625   ,fin-ob~
+     1626   ,c-fin-ob~
+     1627   ,fin-ob-before~
+     1628   ,fin-schet~
+     1629   ,c-fin-schet~
+     1630   ,fin-statement~
+     1631   ,c-fin-statement~
+     1632   ,firm~
+     1633   ,c-firm~
+     1634   ,gds-grp~
+     1635   ,c-gds-grp~
+     1636   ,gds-grp-attr~
+     1637   ,c-gds-grp-attr~
+     1638   ,gds-grp-obj~
+     1639   ,c-gds-grp-obj~
+     1640   ,gds-host-attr~
+     1641   ,c-gds-host-attr~
+     1642   ,gds-obj~
+     1643   ,gds-obj-attr~
+     1644   ,c-gds-obj-attr~
+     1645   ,gds-obj-prop~
+     1646   ,c-gds-obj-prop~
+     1647   ,gds-obj-prop-attr~
+     1648   ,assortment-matrix~
+     1649   ,assortment-matrix-attr~
+     1650   ,c-assortment-matrix~
+     1651   ,assortment-matrix-goods~
+     1652   ,c-assortment-matrix-goods~
+     1653   ,gds-prt~
+     1654   ,c-gds-prt~
+     1655   ,gds-season~
+     1656   ,c-gds-season~
+     1657   ,gds-add-charges~
+     1658   ,c-gds-add-charges~
+     1659   ,gds-grp-obj-attr~
+     1660   ,c-gds-obj-ref~
+     1661   ,global-state~
+     1662   ,goods~
+     1663   ,c-goods~
+     1664   ,goods-attr~
+     1665   ,c-goods-attr~
+     1666   ,group-period-validity~
+     1667   ,c-group-period-validity~
+     1668   ,grp-obj-price~
+     1669   ,c-grp-obj-price~
+     1670   ,hist-nws-option~
+     1671   ,c-hist-nws-option~
+     1672   ,icnt-doc~
+     1673   ,inkas~
+     1674   ,c-inkas~
+     1675   ,layout~
+     1676   ,c-layout~
+     1677   ,layout-elem~
+     1678   ,layout-elem-rule~
+     1679   ,c-layout-elem-rule~
+     1680   ,lvl-name~
+     1681   ,menu-user~
+     1682   ,menu-user-call~
+     1683   ,marking~
+     1684   ,marking-lines~
+     1685   ,nozzle~
+     1686   ,c-nozzle~
+     1687   ,nozzle-attr~
+     1688   ,c-nozzle-attr~
+     1689   ,nws-doc-hist~
+     1690   ,nws-outline~
+     1691   ,obj-date~
+     1692   ,ord-cons~
+     1693   ,ord-doc~
+     1694   ,c-ord-doc~
+     1695   ,ord-doc-rcv~
+     1696   ,ord-chain~
+     1697   ,parts~
+     1698   ,parts-attr~
+     1699   ,pay-type~
+     1700   ,c-pay-type~
+     1701   ,pck-rcvd~
+     1702   ,pck-sent~
+     1703   ,person~
+     1704   ,c-person~
+     1705   ,pl-gds~
+     1706   ,c-pl-gds~
+     1707   ,pl-gds-attr~
+     1708   ,c-pl-gds-attr~
+     1709   ,pl-gds-pump~
+     1710   ,c-pl-gds-pump~
+     1711   ,pl-level~
+     1712   ,pl-level-imp~
+     1713   ,c-pl-level~
+     1714   ,pl-level-mm~
+     1715   ,pl-level-mm-imp~
+     1716   ,pl-pump~
+     1717   ,c-pl-pump~
+     1718   ,pl-pump-nozzle~
+     1719   ,c-pl-pump-nozzle~
+     1720   ,place~
+     1721   ,c-place~
+     1722   ,place-attr~
+     1723   ,c-place-attr~
+     1724   ,place-imp~
+     1725   ,place-imp-attr~
+     1726   ,place-io~
+     1727   ,c-place-io~
+     1728   ,point-io~
+     1729   ,c-point-io~
+     1730   ,point-place-rel~
+     1731   ,c-point-place-rel~
+     1732   ,point-point-rel~
+     1733   ,c-point-point-rel~
+     1734   ,price-all~
+     1735   ,price-doc~
+     1736   ,c-price-doc~
+     1737   ,price-doc-forming~
+     1738   ,c-price-doc-forming~
+     1739   ,price-list-type~
+     1740   ,c-price-list-type~
+     1741   ,prod-bc~
+     1742   ,c-prod-bc~
+     1743   ,prod-bc-db~
+     1744   ,profile-by-profile~
+     1745   ,c-profile-by-profile~
+     1746   ,prop-head~
+     1747   ,c-prop-head~
+     1748   ,prop-map~
+     1749   ,prop-ref~
+     1750   ,c-prop-ref~
+     1751   ,prop-ref-call~
+     1752   ,prop-ruleset~
+     1753   ,prop-script~
+     1754   ,prt-obj~
+     1755   ,pscript-ruleset~
+     1756   ,pump~
+     1757   ,c-pump~
+     1758   ,pump-attr~
+     1759   ,c-pump-attr~
+     1760   ,pump-nozzle~
+     1761   ,c-pump-nozzle~
+     1762   ,pump-atd~
+     1763   ,qnty-group~
+     1764   ,rang-abc-def~
+     1765   ,rang-xyz-def~
+     1766   ,recipe~
+     1767   ,c-recipe~
+     1768   ,recipe-develop~
+     1769   ,c-recipe-develop~
+     1770   ,recipe-gds~
+     1771   ,c-recipe-gds~
+     1772   ,regions~
+     1773   ,c-regions~
+     1774   ,norm-loss~
+     1775   ,c-norm-loss~
+     1776   ,rp-by-call~
+     1777   ,c-rp-by-call~
+     1778   ,rp-rule-param~
+     1779   ,rpt-option~
+     1780   ,rule~
+     1781   ,rule-by-call~
+     1782   ,c-rule-by-call~
+     1783   ,rule-by-profile~
+     1784   ,rule-by-set~
+     1785   ,rule-call-param~
+     1786   ,c-rule-call-param~
+     1787   ,rule-profile~
+     1788   ,rule-process~
+     1789   ,ruledict~
+     1790   ,c-ruledict~
+     1791   ,ruledict-param~
+     1792   ,ruleset~
+     1793   ,rvs-doc~
+     1794   ,c-rvs-doc~
+     1795   ,s-coeff~
+     1796   ,c-s-coeff~
+     1797   ,scales~
+     1798   ,c-scales~
+     1799   ,scales-attr~
+     1800   ,c-scales-attr~
+     1801   ,scales-gds~
+     1802   ,c-scales-gds~
+     1803   ,scales-grp~
+     1804   ,c-scales-grp~
+     1805   ,schedule~
+     1806   ,schedule-attr~
+     1807   ,schet-fact-doc~
+     1808   ,c-schet-fact-doc~
+     1809   ,season~
+     1810   ,c-season~
+     1811   ,sert~
+     1812   ,c-sert~
+     1813   ,sert-join~
+     1814   ,shift-diff~
+     1815   ,shift-obj~
+     1816   ,c-shift-obj~
+     1817   ,shift-period~
+     1818   ,shop~
+     1819   ,c-shop~
+     1820   ,some-lk~
+     1821   ,sr-izmerenia~
+     1822   ,c-sr-izmerenia~
+     1823   ,sr-izmerenia-attr~
+     1824   ,c-sr-izmerenia-attr~
+     1825   ,staff~
+     1826   ,c-staff~
+     1827   ,stop-list~
+     1828   ,store~
+     1829   ,c-store~
+     1830   ,sum-group~
+     1831   ,sum-grp~
+     1832   ,c-sum-grp~
+     1833   ,sum-grp-obj~
+     1834   ,c-sum-grp-obj~
+     1835   ,sysconf~
+     1836   ,c-sysconf~
+     1837   ,tare~
+     1838   ,c-tare~
+     1839   ,tax~
+     1840   ,c-tax~
+     1841   ,tax-rate~
+     1842   ,c-tax-rate~
+     1843   ,tax-rate-gds~
+     1844   ,tax-rate-gds-grp~
+     1845   ,c-tax-rate-gds-grp~
+     1846   ,tax-rate-value~
+     1847   ,tax-units~
+     1848   ,c-tax-units~
+     1849   ,thbj-attr~
+     1850   ,c-thbj-attr~
+     1851   ,trn-doc~
+     1852   ,c-trn-doc~
+     1853   ,trn-reason~
+     1854   ,turnover-buyer-main~
+     1855   ,turnover-group~
+     1856   ,units~
+     1857   ,c-units~
+     1858   ,upgrade~
+     1859   ,user-account~
+     1860   ,c-user-account~
+     1861   ,user-context-history~
+     1862   ,user-host~
+     1863   ,user-login~
+     1864   ,c-user-login~
+     1865   ,user-login-action-item~
+     1866   ,user-login-action-role~
+     1867   ,user-login-attr~
+     1868   ,user-menu-group~
+     1869   ,user-obj~
+     1870   ,user-window-attr~
+     1871   ,var-deliv-gr-per-val~
+     1872   ,c-var-deliv-gr-per-val~
+     1873   ,variant-delivery~
+     1874   ,c-variant-delivery~
+     1875   ,varianty-delivery-gds-obj~
+     1876   ,c-varianty-delivery-gds-obj~
+     1877   ,wealth~
+     1878   ,c-wealth~
+     1879   ,who-lk~
+     1880   ,wth-doc~
+     1881   ,c-wth-doc~
+     1882   ,wth-doc-attr
+     1883   ,wth-gds~
+     1884   ,c-wth-gds~
+     1885   ,wth-ser~
+     1886   ,c-wth-ser~
+     1887   ,wth-par~
+     1888   ,c-wth-par~
+     1889   ,wth-place~
+     1890   ,c-wth-place~
+     1891   ,xyz-analysis~
+     1892   ,c-user-log~
+     1893   ,egais-clients~
+     1894   ,c-egais-clients~
+     1895   ,egais-gds~
+     1896   ,c-egais-gds~
+     1897   ,c-vsd~
+     1898   ,c-gds-mercury
+     1899   ,vsd~
+     1900   ,vsd-attr~
+     1901   ,c-gds-mercury~
+     1902   ,gds-mercury~
+     1903   ,gds-mercury-attr~
+     1904   ,units-attr~
+     1905   ,c-promo-schedule~
+     1906   ,c-promo-schedule-week~
+     1907   ,c-PromoAction~
+     1908   ,c-PromoAttr~
+     1909   ,c-PromoCriterion~
+     1910   ,c-PromoGift~
+     1911   ,c-PromoGoods~
+     1912   ,c-PromoObject~
+     1913   ,promo-schedule~
+     1914   ,promo-schedule-week~
+     1915   ,PromoAction~
+     1916   ,PromoAttr~
+     1917   ,PromoCriterion~
+     1918   ,PromoGift~
+     1919   ,PromoGoods~
+     1920   ,PromoObject~
+     1921   ,tech-prol-pwd~
+     1922   ,c-tech-prol-pwd~
+     1923   ,c-CashBook~
+     1924   ,c-CashBookAttr~
+     1925   ,c-CashBookRule~
+     1926   ,c-CashBookRuleAttr~
+     1927   ,c-OperServ~
+     1928   ,c-operServAttr~
+     1929   ,CashBook~
+     1930   ,CashBookAttr~
+     1931   ,CashBookRule~
+     1932   ,CashBookRuleAttr~
+     1933   ,OperServ~
+     1934   ,OperServAttr~
+     1935   ,c-counter~
+     1936   ,counter~
+     1937   ,c-cashbook-head~
+     1938   ,c-goods-attr-any~
+     1939   ,c-promo-head~
+     1940   ,code~
+     1941   ,c-code~
+     1942   ,devisPc~
+     1943   ,devisPc-attr~
+     1944   ,utd~
+     1945   ,c-utd-head~
+     1946   ,c-utd~
+     1947   ,c-utd-head~
+     1948   ,c-utd-lines~
+     1949   ,c-utd-marking-lines~
+     1950   ,c-utd-err~
+     1951   ,c-utd-attr~
+     1952   ,c-utd-lines-attr~
+     1953   ,c-utd-marking-lines-attr~
+     1954   ,c-utd-err-attr~
+     1955   ,marking-attr
+     1956   ,Xattr~
+     1957   ,xGroupObj~
+     1958   ,xstatus~
+     1959   ,c-contract-specif-attr~
+     1960   ,tran-fuel~
+     1961   ,chk-slip-head~
+     1962   ,chk-slip-string~
+     1963   ,c-marking
+     1964   ,order-doc~
+     1965   ,order-line~
+     1966   ,order-doc-attr~
+     1967   ,order-line-attr~
+     1968   ,c-order-head~
+     1969   ,c-order-doc~
+     1970   ,c-order-line~
+     1971   ,c-order-doc-attr~
+     1972   ,c-order-line-attr~
+     1973   ,reportShift~
+     1974   ,shift-param~
+     1975   ,susp-chk~
+     1976   ':U .
+     1977   define variable oth-list1 as character no-undo .
+     1978   define variable oth-list2 as character no-undo .
+     1979   define variable vss-include-info6 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+     1980   procedure ren-route-dump :
+     1981     define input parameter p-action          as character no-undo .
+     1982     define input parameter p-old-gds-key-rec as character no-undo .
+     1983     define input parameter p-tbl-name        as character no-undo .
+     1984     define input parameter p-old-artic       as character no-undo .
+     1985     define input parameter p-old-prod-type   as character no-undo .
+     1986     define input parameter p-old-prod-code   as integer   no-undo .
+     1987     define input parameter p-new-artic       as character no-undo .
+     1988     define input parameter p-new-prod-type   as character no-undo .
+     1989     define input parameter p-new-prod-code   as integer   no-undo .
+     1990     define input parameter p-old-gds-code    as integer   no-undo .
+     1991     define input parameter p-new-gds-code    as integer   no-undo .
+     1992     do
+     1993     on error  undo, return error substitute( "&1 (ren-route-dump). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     1994     on stop   undo, return error substitute( "&1 (ren-route-dump). stop", vss-workfile )
+     1995     on endkey undo, return error substitute( "&1 (ren-route-dump). endkey", vss-workfile )
+     1996     :
+     1997       define buffer buf_route-dump      for ub.route-dump .
+     1998       define buffer buf_route-dump-link for ub.route-dump-link .
+     1999       define variable v-is-change as logical no-undo .
+     2000       define variable tth           as handle    no-undo .
+     2001       define variable tt-name       as character no-undo .
+     2002       define variable v-ok          as logical   no-undo .
+     2003       define variable bh_tt         as handle    no-undo .
+     2004       define variable bh_route-dump as handle    no-undo .
+     2005       define variable fh_artic      as handle    no-undo .
+     2006       define variable fh_prod-type  as handle    no-undo .
+     2007       define variable fh_prod-code  as handle    no-undo .
+     2008       define variable fh_gds-code   as handle    no-undo .
+     2009       create temp-table tth.
+     2010       assign
+     2011         tt-name = "tt_" + p-tbl-name
+     2012       .
+     2013       assign
+     2014         v-ok = tth:create-like( "ub.":U + p-tbl-name ) no-error
+     2015       .
+     2016       if v-ok <> true then do:
+     2017         undo, return error substitute( "&1 (ren-route-dump). Ошибка при создании временной таблицы &2 (1)", vss-workfile, tt-name ) .
+     2018       end.
+     2019       assign
+     2020         v-ok = tth:temp-table-prepare( tt-name ) no-error
+     2021       .
+     2022       if v-ok <> true then do:
+     2023         undo, return error substitute( "&1 (ren-route-dump). Ошибка при создании временной таблицы &2 (2)", vss-workfile, tt-name ) .
+     2024       end.
+     2025       assign
+     2026         bh_tt = tth:default-buffer-handle
+     2027       .
+     2028       assign
+     2029         v-ok = bh_tt:buffer-create no-error
+     2030       .
+     2031       if v-ok <> true then do:
+     2032         undo, return error substitute( "&1 (ren-route-dump). Ошибка при создании буфера временной таблицы.", vss-workfile, tt-name ).
+     2033       end.
+     2034       for each buf_route-dump-link exclusive-lock
+     2035         where buf_route-dump-link.uniq-key-rec = p-old-gds-key-rec
+     2036           and buf_route-dump-link.dump-name    = p-tbl-name
+     2037       on error undo, return error
+     2038       :
+     2039         for each buf_route-dump exclusive-lock
+     2040           where buf_route-dump.dump-ord = buf_route-dump-link.dump-ord
+     2041             and buf_route-dump.rec-ord  = buf_route-dump-link.rec-ord
+     2042         on error  undo, return error
+     2043         :
+     2044           assign
+     2045             bh_route-dump = buffer buf_route-dump:handle
+     2046           .
+     2047           assign
+     2048             v-ok = bh_tt:raw-transfer ( false, bh_route-dump:buffer-field("value-rec":U) ) no-error
+     2049           .
+     2050           if v-ok <> true then do:
+     2051             undo, return error substitute( "&1 (ren-route-dump). RAW-TRANSFER -> не прошел для таблицы &2. Rowid записи &3", vss-workfile, tt-name, bh_route-dump:rowid ).
+     2052           end.
+     2053           assign
+     2054             v-is-change = false
+     2055           .
+     2056           case p-action :
+     2057             when "ren-art":U then do:
+     2058               assign
+     2059                 fh_artic     = bh_tt:buffer-field("artic":U)
+     2060                 fh_prod-type = bh_tt:buffer-field("prod-type":U)
+     2061                 fh_prod-code = bh_tt:buffer-field("prod-code":U)
+     2062               .
+     2063               if fh_artic:buffer-value  = p-old-artic
+     2064                 and fh_prod-type:buffer-value = p-old-prod-type
+     2065                 and fh_prod-code:buffer-value = p-old-prod-code
+     2066               then do:
+     2067                 assign
+     2068                   fh_artic:buffer-value     = p-new-artic
+     2069                   fh_prod-type:buffer-value = p-new-prod-type
+     2070                   fh_prod-code:buffer-value = p-new-prod-code
+     2071                   v-is-change               = true
+     2072                 .
+     2073               end.
+     2074             end.
+     2075             when "ren-gds-code":U then do:
+     2076               assign
+     2077                 fh_gds-code = bh_tt:buffer-field("gds-code":U)
+     2078               .
+     2079               if fh_gds-code:buffer-value = p-old-gds-code then do:
+     2080                 assign
+     2081                   fh_gds-code:buffer-value = p-new-gds-code
+     2082                   v-is-change              = true
+     2083                 .
+     2084               end.
+     2085             end.
+     2086           end case.
+     2087           if v-is-change = true then do:
+     2088             assign
+     2089               v-ok = bh_tt:raw-transfer ( true, bh_route-dump:buffer-field("value-rec":U) ) no-error
+     2090             .
+     2091             if v-ok <> true then do:
+     2092               undo, return error substitute( "&1 (ren-route-dump). RAW-TRANSFER <- не прошел для таблицы &2. Rowid записи &3", vss-workfile, tt-name, bh_route-dump:rowid ).
+     2093             end.
+     2094           end.
+     2095         end.
+     2096       end.
+     2097       assign
+     2098         v-ok = bh_tt:buffer-delete no-error
+     2099       .
+     2100       if v-ok <> true then do:
+     2101         undo, return error substitute( "&1 (ren-route-dump). Ошибка при удалении буфера временной таблицы.", vss-workfile, tt-name ).
+     2102       end.
+     2103       assign
+     2104         v-ok = tth:clear() no-error
+     2105       .
+     2106       if v-ok <> true then do:
+     2107         undo, return error substitute( "&1 (ren-route-dump). Ошибка при очистке временной таблицы &2", vss-workfile, tt-name ) .
+     2108       end.
+     2109       delete object tth no-error .
+     2110       if error-status:error then do:
+     2111         undo, return error substitute( "&1 (ren-route-dump). Ошибка при удалении временной таблицы для &2", vss-workfile, tt-name ).
+     2112       end.
+     2113     end.
+     2114     return.
+     2115   end procedure.
+     2116   define variable vss-include-info7 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+     2117   procedure ren-gds-code :
+     2118     define input parameter p-tbl-name        as character no-undo .
+     2119     define input parameter p-old-gds-key-rec as character no-undo .
+     2120     define input parameter p-old-gds-code    as integer   no-undo .
+     2121     define input parameter p-new-gds-code    as integer   no-undo .
+     2122     define input parameter p-search-bufs     as character no-undo .
+     2123     define input parameter p-search-prefix   as character no-undo .
+     2124     define input parameter p-search-suffix   as character no-undo .
+     2125     do
+     2126     on error  undo, return error substitute( "&1 (ren-gds-code). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2127     on stop   undo, return error substitute( "&1 (ren-gds-code). stop", vss-workfile )
+     2128     on endkey undo, return error substitute( "&1 (ren-gds-code). endkey", vss-workfile )
+     2129     :
+     2130       define variable qh_tbl-name as handle no-undo .
+     2131       define variable bh_tbl-name as handle no-undo .
+     2132       define variable fh_gds-code as handle no-undo .
+     2133       define variable v-query     as character no-undo .
+     2134       define variable v-tbl-name  as character no-undo .
+     2135       assign
+     2136         v-tbl-name = substitute( "ub.&1":U, p-tbl-name )
+     2137         v-query    = substitute( "for &1 each &2 where &2.gds-code = &3 &4", p-search-prefix, v-tbl-name, p-old-gds-code, p-search-suffix )
+     2138       .
+     2139       create buffer bh_tbl-name for table v-tbl-name  .
+     2140       bh_tbl-name:disable-load-triggers ( false ).
+     2141       create query qh_tbl-name .
+     2142       if trim( p-search-bufs ) = "":U
+     2143         or p-search-bufs = ?
+     2144       then do:
+     2145         qh_tbl-name:set-buffers( bh_tbl-name ).
+     2146       end.
+     2147       else do:
+     2148         qh_tbl-name:set-buffers( p-search-bufs, bh_tbl-name ).
+     2149       end.
+     2150       qh_tbl-name:query-prepare( v-query ).
+     2151       qh_tbl-name:query-open() .
+     2152       qh_tbl-name:get-first( exclusive-lock ).
+     2153       do while qh_tbl-name:query-off-end <> true
+     2154       on error  undo, return error substitute( "&1 (ren-gds-code2). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2155       on stop   undo, return error substitute( "&1 (ren-gds-code2). stop", vss-workfile )
+     2156       on quit   undo, return error substitute( "&1 (ren-gds-code2). quit", vss-workfile )
+     2157       on endkey undo, return error substitute( "&1 (ren-gds-code2). endkey", vss-workfile )
+     2158       :
+     2159         assign
+     2160           fh_gds-code = bh_tbl-name:buffer-field( "gds-code":U )
+     2161           fh_gds-code:buffer-value = p-new-gds-code .
+     2162         .
+     2163         bh_tbl-name:buffer-release() no-error .
+     2164         assign
+     2165           fh_gds-code = ?
+     2166         .
+     2167         qh_tbl-name:get-next( exclusive-lock ).
+     2168       END.
+     2169       qh_tbl-name:query-close() .
+     2170       delete object qh_tbl-name.
+     2171       delete object bh_tbl-name.
+     2172       if g#news = true
+     2173         and lookup( p-tbl-name, ( news-list + ",":U + attach-list ) ) <> 0
+     2174       then do:
+     2175         run ren-route-dump in this-procedure
+     2176           ( input "ren-gds-code":U
+     2177            ,input p-old-gds-key-rec
+     2178            ,input p-tbl-name
+     2179            ,input ?
+     2180            ,input ?
+     2181            ,input ?
+     2182            ,input ?
+     2183            ,input ?
+     2184            ,input ?
+     2185            ,input p-old-gds-code
+     2186            ,input p-new-gds-code
+     2187           ) no-error .
+     2188         if error-status :error then do:
+     2189           undo, return error substitute( "&1 (ren-gds-code). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) ) .
+     2190         end.
+     2191       end.
+     2192     end.
+     2193     return .
+     2194   end procedure.
+     2195   define variable vss-include-info8 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+     2196   procedure valid-ren-gdsc-tbl-list :
+     2197     do
+     2198     on error  undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2199     on stop   undo, return error substitute( "&1. stop", vss-workfile )
+     2200     on endkey undo, return error substitute( "&1. endkey", vss-workfile )
+     2201     :
+     2202       define variable v-std-list        as character no-undo .
+     2203       define variable v-ignore-list     as character no-undo .
+     2204       define variable v-special-list    as character no-undo .
+     2205       assign
+     2206         v-std-list     = "abc-analysis-gds-obj,abc-analysis-gds-obj-attr,abc-analysis-goods,abc-analysis-goods-attr,abcxyz-analysis-goods,abcxyz-analysis-goods-attr,action-post-role,action-role-item-gds,add-line,c-add-line,aht-gds,aht-gds-attr,aht-ot-line,aht-ot-line-attr,aht-stk-line,aht-stk-line-attr,alc-type-gds,c-alc-type-gds,alc-type-gds-attr,arh-wth-cli,arh-wth-cli-attr,arh-wth-cli-doc,arh-wth-cli-doc-attr,arh-wth-tot,arh-wth-w-p,assortment-matrix-goods,assortment-matrix-goods-attr,c-assortment-matrix-goods,bar-code,bar-code-attr,bar-code-obj-attr,c-bar-code,c-bar-code-attr,c-bar-code-obj-attr,cd-doc-line,c-cd-doc-line,cd-event-log,cd-plu,c-cd-plu,chk-gds-pay,contract-specif,c-contract-specif,contract-specif-attr,dis-gds-rule,c-dis-gds-rule,dis-gds-rule-attr,doc-fbr-gds,c-doc-fbr-gds,doc-fbr-gds-attr,doc-line-attr,c-doc-line-attr,doc-line-sum,c-doc-line-sum,doc-pl,doc-pl-attr,c-doc-pl,doc-pl-pump,doc-pl-pump-attr,c-doc-pl-pump,doc-prts,c-doc-prts,ext-artic,c-ext-artic,ext-artic-attr,c-ext-artic-attr,ext-artic-db,ext-artic-db-attr,ext-artic-host,ext-artic-host-attr,ext-artic-obj,ext-artic-obj-attr,factur-connect-line,fbr-history,fbr-gds-obj,c-fbr-gds-obj,fbr-gds-obj-attr,c-fbr-gds-obj-attr,fbr-pln-line,c-fbr-pln-line,c-fbr-prn,fbr-prn-gds,c-fbr-prn-gds,fbr-prn-gds-attr,fbr-recipe,fbr-recipe-gds,fin-gds-part,fin-gds-part-attr,c-fin-gds-part,c-gds-hist,gds-add-charges,gds-add-charges-attr,c-gds-add-charges,c-gds-add-charges-attr,gds-host-attr,c-gds-host-attr,gds-obj,c-gds-obj,c-gds-obj-ref,gds-obj-attr,c-gds-obj-attr,gds-obj-flag,gds-obj-flag-attr,gds-obj-prop,gds-obj-prop-attr,c-gds-obj-prop,gds-season,gds-season-attr,c-gds-season,c-goods,goods-attr,c-goods-attr,hold-sale,hold-goods,hold-purch,hold-purch-supp-gds,hold-sale-attr,hold-goods-attr,hold-purch-attr,hold-purch-supp-gds-attr,icnt-line,ord-cons-line-attr,ord-dtl,c-ord-dtl,ord-line,c-ord-line,c-ord-line-attr,ord-line-attr,ord-line-rcv,ord-rcv-line-attr,parts-attr,parts-add,c-parts-add,parts-add-attr,c-parts-attr,parts-obj-attr,c-parts-obj-attr,parts-root,parts-root-attr,c-parts-root,pl-gds,c-pl-gds,c-pl-gds-obj,pl-gds-attr,c-pl-gds-attr,c-plc-hist,c-pmp-hist,pl-gds-pump,c-pl-gds-pump,pl-gds-pump-attr,c-pl-gds-pump-attr,price-all,rcs-retail1product,recipe,c-recipe,c-recipe-gds,recipe-gds,recipe-develop,c-recipe-develop,c-recipe-hist,rvs-line,rvs-line-attr,c-rvs-line,rvs-pump,rvs-line-pump,rvs-line-pump-attr,c-rvs-line-pump,s-coeff,c-s-coeff,s-coeff-attr,schet-fact-line,c-schet-fact-line,tax-rate-gds,tax-rate-gds-attr,turnover-buyer-gds,turnover-buyer-gds-attr,user-login-action-item,user-login-action-role,varianty-delivery-gds-obj,c-varianty-delivery-gds-obj,wth-dtl,c-wth-dtl,wth-gds,c-wth-gds,wth-gds-attr,c-wth-gds-attr,wth-dtl,c-wth-dtl,wth-parts,c-wth-parts,xyz-analysis-gds-obj,xyz-analysis-gds-obj-attr,xyz-analysis-goods,xyz-analysis-goods-attr,egais-gds,c-egais-gds,vsd,c-vsd,gds-mercury,c-gds-mercury,PromoGift,PromoGoods,c-PromoGift,c-PromoGoods,OperServ,c-OperServ,c-goods-attr-any,utd-lines,c-utd-marking-lines,c-utd-lines,marking-lines,utd-marking-lines,marking,c-contract-specif-attr,c-marking,order-line,c-order-line,shift-param,shift-diff":U
+     2207         v-ignore-list  = "shift-period":U
+     2208         v-special-list = "goods":U
+     2209       .
+     2210   def var vss-include-info9 as character format "x(65)" no-undo initial "@(#)$Workfile$ $Revision$".
+     2211       define variable v-ind         as integer   no-undo .
+     2212       define variable v-num-entries as integer   no-undo .
+     2213       define variable v-inform      as character no-undo .
+     2214       define variable bh_tbl-name   as handle    no-undo .
+     2215       define variable v-tbl-not-idx as character no-undo .
+     2216       define variable v-idx-avail   as logical   no-undo .
+     2217       define variable new-tbl-list  as character no-undo .
+     2218       define variable old-tbl-list  as character no-undo .
+     2219       define variable old-tbl-avail as logical   no-undo .
+     2220       define variable v-double-tbl  as character no-undo .
+     2221       define variable v-tbl-name    as character no-undo .
+     2222       define variable v-msg         as character no-undo .
+     2223       assign
+     2224         v-msg         = "":U
+     2225         v-tbl-not-idx = "":U
+     2226         new-tbl-list  = "":U
+     2227       .
+     2228       for each ub._Field no-lock
+     2229         where ub._Field._Field-Name = 'gds-code':U
+     2230       ,first ub._File of ub._Field
+     2231       on error undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2232       :
+     2233         if  lookup( ub._File._File-Name, v-std-list     ) = 0
+     2234         and lookup( ub._File._File-Name, v-ignore-list  ) = 0
+     2235         and lookup( ub._File._File-Name, v-special-list ) = 0
+     2236         then do:
+     2237           assign
+     2238             new-tbl-list = new-tbl-list + chr(10) + ub._File._File-Name
+     2239           .
+     2240         end.
+     2241         if lookup( ub._File._File-Name, v-std-list ) <> 0
+     2242           or lookup( ub._File._File-Name, new-tbl-list, chr(10) ) <> 0
+     2243         then do:
+     2244           create buffer bh_tbl-name for table substitute( "ub.&1":U, ub._File._File-Name ) .
+     2245           assign
+     2246             v-idx-avail = false
+     2247             v-inform    = bh_tbl-name:index-information(1)
+     2248             v-ind       = 2
+     2249           .
+     2250           block_chk-idx:
+     2251           do while v-inform <> ?
+     2252           on error undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2253           :
+     2254             if v-inform <> ?
+     2255                 and lookup( entry( 5, v-inform, ",":U ), 'gds-code':U ) > 0
+     2256             then do:
+     2257               assign
+     2258                 v-idx-avail = true
+     2259               .
+     2260               leave block_chk-idx.
+     2261             end.
+     2262             assign
+     2263               v-inform = bh_tbl-name:index-information( v-ind )
+     2264               v-ind    = v-ind + 1
+     2265             .
+     2266           end.
+     2267           if v-idx-avail = false then do:
+     2268             if lookup( ub._File._File-Name, new-tbl-list, chr(10) ) <> 0 then do:
+     2269               assign
+     2270                 new-tbl-list = new-tbl-list + " (индекса нет)"
+     2271               .
+     2272             end.
+     2273             else do:
+     2274               assign
+     2275                 v-tbl-not-idx = v-tbl-not-idx + chr(10) + ub._File._File-Name
+     2276               .
+     2277             end.
+     2278           end.
+     2279           delete object bh_tbl-name.
+     2280         end.
+     2281       end.
+     2282       assign
+     2283         old-tbl-list  = "":U
+     2284         v-double-tbl  = "":U
+     2285         v-num-entries = num-entries( v-std-list )
+     2286       .
+     2287       do v-ind = 1 to v-num-entries
+     2288       on error undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2289       :
+     2290         assign
+     2291           v-tbl-name    = entry( v-ind, v-std-list )
+     2292           old-tbl-avail = false
+     2293         .
+     2294         find first ub._File no-lock
+     2295           where ub._File._File-Name = v-tbl-name
+     2296           no-error .
+     2297         if not available ub._File then do:
+     2298           assign
+     2299             old-tbl-avail = true
+     2300           .
+     2301         end.
+     2302         else do:
+     2303           find first ub._Field no-lock
+     2304             where ub._Field._File-recid = recid( ub._File )
+     2305               and ub._Field._Field-Name = 'gds-code':U
+     2306             no-error .
+     2307           if not available ub._Field then do:
+     2308             assign
+     2309               old-tbl-avail = true
+     2310             .
+     2311           end.
+     2312         end.
+     2313         if old-tbl-avail = true then do:
+     2314           assign
+     2315             old-tbl-list = old-tbl-list + chr(10) + v-tbl-name
+     2316           .
+     2317         end.
+     2318         if ( lookup( v-tbl-name, v-std-list ) > v-ind
+     2319              or lookup( v-tbl-name, v-ignore-list ) > 0
+     2320              or lookup( v-tbl-name, v-special-list ) > 0
+     2321            )
+     2322           and lookup( v-tbl-name, v-double-tbl, chr(10) ) = 0
+     2323         then do:
+     2324           assign
+     2325             v-double-tbl = v-double-tbl + chr(10) + v-tbl-name
+     2326           .
+     2327         end.
+     2328       end.
+     2329       assign
+     2330         v-num-entries = num-entries( v-ignore-list )
+     2331       .
+     2332       do v-ind = 1 to v-num-entries
+     2333       on error undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2334       :
+     2335         assign
+     2336           v-tbl-name = entry( v-ind, v-ignore-list )
+     2337           old-tbl-avail = false
+     2338         .
+     2339         find first ub._File no-lock
+     2340           where ub._File._File-Name = v-tbl-name
+     2341           no-error .
+     2342         if not available ub._File then do:
+     2343           assign
+     2344             old-tbl-avail = true
+     2345           .
+     2346         end.
+     2347         else do:
+     2348           find first ub._Field no-lock
+     2349             where ub._Field._File-recid = recid( ub._File )
+     2350               and ub._Field._Field-Name = 'gds-code':U
+     2351             no-error .
+     2352           if not available ub._Field then do:
+     2353             assign
+     2354               old-tbl-avail = true
+     2355             .
+     2356           end.
+     2357         end.
+     2358         if old-tbl-avail = true then do:
+     2359           assign
+     2360             old-tbl-list = old-tbl-list + chr(10) + v-tbl-name
+     2361           .
+     2362         end.
+     2363         if ( lookup( v-tbl-name, v-std-list ) > 0
+     2364              or lookup( v-tbl-name, v-ignore-list ) > v-ind
+     2365              or lookup( v-tbl-name, v-special-list ) > 0
+     2366            )
+     2367           and lookup( v-tbl-name, v-double-tbl, chr(10) ) = 0
+     2368         then do:
+     2369           assign
+     2370             v-double-tbl = v-double-tbl + chr(10) + v-tbl-name
+     2371           .
+     2372         end.
+     2373       end.
+     2374       assign
+     2375         v-num-entries = num-entries( v-special-list )
+     2376       .
+     2377       do v-ind = 1 to v-num-entries
+     2378       on error undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2379       :
+     2380         assign
+     2381           v-tbl-name = entry( v-ind, v-special-list )
+     2382         .
+     2383         find first ub._File no-lock
+     2384           where ub._File._File-Name = v-tbl-name
+     2385           no-error .
+     2386         if available ub._File then do:
+     2387           find first ub._Field no-lock
+     2388             where ub._Field._File-recid = recid( ub._File )
+     2389               and ub._Field._Field-Name = 'gds-code':U
+     2390             no-error .
+     2391         end.
+     2392         if not available ub._File
+     2393           or ( available ub._File
+     2394                and not available ub._Field
+     2395              )
+     2396         then do:
+     2397           assign
+     2398             old-tbl-list = old-tbl-list + chr(10) + v-tbl-name
+     2399           .
+     2400         end.
+     2401         if ( lookup( v-tbl-name, v-std-list ) > 0
+     2402              or lookup( v-tbl-name, v-ignore-list ) > 0
+     2403              or lookup( v-tbl-name, v-special-list ) > v-ind
+     2404            )
+     2405           and lookup( v-tbl-name, v-double-tbl, chr(10) ) = 0
+     2406         then do:
+     2407           assign
+     2408             v-double-tbl = v-double-tbl + chr(10) + v-tbl-name
+     2409           .
+     2410         end.
+     2411       end.
+     2412       if v-tbl-not-idx <> "" then do:
+     2413         assign
+     2414           v-msg = v-msg + substitute( "Таблицы не имеют индекса с полями &3 на первом месте и нет спецобработки: &2&1&1", chr(10), v-tbl-not-idx, 'gds-code':U )
+     2415         .
+     2416       end.
+     2417       if new-tbl-list <> "":U then do:
+     2418         assign
+     2419           v-msg = v-msg + substitute( "Нет обработки таблиц: &2&1&1", chr(10), new-tbl-list )
+     2420         .
+     2421       end.
+     2422       if v-double-tbl <> "":U then do:
+     2423         assign
+     2424           v-msg = v-msg + substitute( "В списках есть задублированные таблицы: &2&1&1", chr(10), v-double-tbl )
+     2425         .
+     2426       end.
+     2427       if old-tbl-list <> "":U then do:
+     2428         assign
+     2429           v-msg = v-msg + substitute( "В списках есть несуществующие таблицы или таблицы в которых отсутствуют переименовываемые поля: &2&1&1", chr(10), old-tbl-list )
+     2430         .
+     2431       end.
+     2432       if v-msg <> "":U then do:
+     2433         return error substitute( "Утилита переименования &3 не корректна.&1&1&2", chr(10), v-msg, 'gds-code':U ) .
+     2434       end.
+     2435     end.
+     2436   end procedure.
+     2437   do
+     2438   on error  undo, return error substitute( "&1. &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2439   on stop   undo, return error substitute( "&1. stop", vss-workfile )
+     2440   on quit   undo, return error substitute( "&1. quit", vss-workfile )
+     2441   on endkey undo, return error substitute( "&1. endkey", vss-workfile )
+     2442   :
+     2443     define buffer buf_rename_goods for ub.goods .
+     2444     define buffer b-goods for ub.goods .
+     2445     define buffer buf_lock_batchprocess for ub.batchprocess .
+     2446     define variable old-gds-key-rec like ub.route.uniq-key-rec  no-undo.
+     2447     define variable v-ind         as integer   no-undo .
+     2448     define variable v-num-entries as integer   no-undo .
+     2449     define variable v-tbl-name    as character no-undo .
+     2450     run gbl/lockrngd.p
+     2451       (input 'grgc':U
+     2452       ,input 'enable':U
+     2453       ,buffer buf_lock_batchprocess
+     2454       ) no-error .
+     2455     if error-status :error then do:
+     2456       undo, return error substitute( "&1. Ошибка при блокировании функции переименования кода товара&2&3&2&4"
+     2457                                     ,vss-workfile
+     2458                                     ,chr(10)
+     2459                                     ,error-status :get-message(1)
+     2460                                     ,return-value
+     2461                                     ) .
+     2462     end.
+     2463     update_block:
+     2464     do transaction
+     2465     on error  undo update_block, return error substitute( "&1 (update_block). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2466     on stop   undo update_block, return error substitute( "&1 (update_block). stop", vss-workfile )
+     2467     on quit   undo update_block, return error substitute( "&1 (update_block). quit", vss-workfile )
+     2468     on endkey undo update_block, return error substitute( "&1 (update_block). endkey", vss-workfile )
+     2469     :
+     2470       find first buf_rename_goods exclusive-lock
+     2471         where buf_rename_goods.gds-code = old-gds-code
+     2472         no-error .
+     2473       if not available buf_rename_goods then do:
+     2474         if g#news
+     2475         then do:
+     2476           return.
+     2477         end.
+     2478         else do:
+     2479           return error "Товар не доступен".
+     2480         end.
+     2481       end.
+     2482       if buf_rename_goods.gds-code <> old-gds-code then do:
+     2483         return error substitute( "Товарa с gds-code &1 НЕСУЩЕСТВУЕТ! Переименование не возможно.", old-gds-code ) .
+     2484       end.
+     2485       if new-gds-code = old-gds-code then do:
+     2486         if g#news then do:
+     2487           return.
+     2488         end.
+     2489         else do:
+     2490           return error "Новый код товара должен отличаться от старого" .
+     2491         end.
+     2492       end.
+     2493       if can-find(first b-goods no-lock where b-goods.gds-code  = new-gds-code) then do:
+     2494         return error substitute( "Уже существует товар с кодом &1", new-gds-code ) .
+     2495       end.
+     2496       RUN gen-key-rec
+     2497         (input 'goods':U
+     2498         ,input (buffer buf_rename_goods:handle)
+     2499         ,output old-gds-key-rec
+     2500         ).
+     2501       run waitfram-show in this-procedure
+     2502         (input 'Переименование кода товара ' + string( buf_rename_goods.gds-code )
+     2503         ).
+     2504       run invalidate-md5-signature in this-procedure .
+     2505       assign
+     2506         v-num-entries = num-entries( "abc-analysis-gds-obj,abc-analysis-gds-obj-attr,abc-analysis-goods,abc-analysis-goods-attr,abcxyz-analysis-goods,abcxyz-analysis-goods-attr,action-post-role,action-role-item-gds,add-line,c-add-line,aht-gds,aht-gds-attr,aht-ot-line,aht-ot-line-attr,aht-stk-line,aht-stk-line-attr,alc-type-gds,c-alc-type-gds,alc-type-gds-attr,arh-wth-cli,arh-wth-cli-attr,arh-wth-cli-doc,arh-wth-cli-doc-attr,arh-wth-tot,arh-wth-w-p,assortment-matrix-goods,assortment-matrix-goods-attr,c-assortment-matrix-goods,bar-code,bar-code-attr,bar-code-obj-attr,c-bar-code,c-bar-code-attr,c-bar-code-obj-attr,cd-doc-line,c-cd-doc-line,cd-event-log,cd-plu,c-cd-plu,chk-gds-pay,contract-specif,c-contract-specif,contract-specif-attr,dis-gds-rule,c-dis-gds-rule,dis-gds-rule-attr,doc-fbr-gds,c-doc-fbr-gds,doc-fbr-gds-attr,doc-line-attr,c-doc-line-attr,doc-line-sum,c-doc-line-sum,doc-pl,doc-pl-attr,c-doc-pl,doc-pl-pump,doc-pl-pump-attr,c-doc-pl-pump,doc-prts,c-doc-prts,ext-artic,c-ext-artic,ext-artic-attr,c-ext-artic-attr,ext-artic-db,ext-artic-db-attr,ext-artic-host,ext-artic-host-attr,ext-artic-obj,ext-artic-obj-attr,factur-connect-line,fbr-history,fbr-gds-obj,c-fbr-gds-obj,fbr-gds-obj-attr,c-fbr-gds-obj-attr,fbr-pln-line,c-fbr-pln-line,c-fbr-prn,fbr-prn-gds,c-fbr-prn-gds,fbr-prn-gds-attr,fbr-recipe,fbr-recipe-gds,fin-gds-part,fin-gds-part-attr,c-fin-gds-part,c-gds-hist,gds-add-charges,gds-add-charges-attr,c-gds-add-charges,c-gds-add-charges-attr,gds-host-attr,c-gds-host-attr,gds-obj,c-gds-obj,c-gds-obj-ref,gds-obj-attr,c-gds-obj-attr,gds-obj-flag,gds-obj-flag-attr,gds-obj-prop,gds-obj-prop-attr,c-gds-obj-prop,gds-season,gds-season-attr,c-gds-season,c-goods,goods-attr,c-goods-attr,hold-sale,hold-goods,hold-purch,hold-purch-supp-gds,hold-sale-attr,hold-goods-attr,hold-purch-attr,hold-purch-supp-gds-attr,icnt-line,ord-cons-line-attr,ord-dtl,c-ord-dtl,ord-line,c-ord-line,c-ord-line-attr,ord-line-attr,ord-line-rcv,ord-rcv-line-attr,parts-attr,parts-add,c-parts-add,parts-add-attr,c-parts-attr,parts-obj-attr,c-parts-obj-attr,parts-root,parts-root-attr,c-parts-root,pl-gds,c-pl-gds,c-pl-gds-obj,pl-gds-attr,c-pl-gds-attr,c-plc-hist,c-pmp-hist,pl-gds-pump,c-pl-gds-pump,pl-gds-pump-attr,c-pl-gds-pump-attr,price-all,rcs-retail1product,recipe,c-recipe,c-recipe-gds,recipe-gds,recipe-develop,c-recipe-develop,c-recipe-hist,rvs-line,rvs-line-attr,c-rvs-line,rvs-pump,rvs-line-pump,rvs-line-pump-attr,c-rvs-line-pump,s-coeff,c-s-coeff,s-coeff-attr,schet-fact-line,c-schet-fact-line,tax-rate-gds,tax-rate-gds-attr,turnover-buyer-gds,turnover-buyer-gds-attr,user-login-action-item,user-login-action-role,varianty-delivery-gds-obj,c-varianty-delivery-gds-obj,wth-dtl,c-wth-dtl,wth-gds,c-wth-gds,wth-gds-attr,c-wth-gds-attr,wth-dtl,c-wth-dtl,wth-parts,c-wth-parts,xyz-analysis-gds-obj,xyz-analysis-gds-obj-attr,xyz-analysis-goods,xyz-analysis-goods-attr,egais-gds,c-egais-gds,vsd,c-vsd,gds-mercury,c-gds-mercury,PromoGift,PromoGoods,c-PromoGift,c-PromoGoods,OperServ,c-OperServ,c-goods-attr-any,utd-lines,c-utd-marking-lines,c-utd-lines,marking-lines,utd-marking-lines,marking,c-contract-specif-attr,c-marking,order-line,c-order-line,shift-param,shift-diff":U )
+     2507       .
+     2508       do v-ind = 1 to v-num-entries
+     2509       on error  undo update_block, return error substitute( "&1 (TABLE-RGDS_LIST). &2&3&4", vss-workfile, return-value, chr(10), error-status :get-message ( error-status :num-messages ) )
+     2510       on stop   undo update_block, return error substitute( "&1 (TABLE-RGDS_LIST). stop", vss-workfile )
+     2511       on quit   undo update_block, return error substitute( "&1 (TABLE-RGDS_LIST). quit", vss-workfile )
+     2512       on endkey undo update_block, return error substitute( "&1 (TABLE-RGDS_LIST). endkey", vss-workfile )
+     2513       :
+     2514         assign
+     2515           v-tbl-name = entry( v-ind, "abc-analysis-gds-obj,abc-analysis-gds-obj-attr,abc-analysis-goods,abc-analysis-goods-attr,abcxyz-analysis-goods,abcxyz-analysis-goods-attr,action-post-role,action-role-item-gds,add-line,c-add-line,aht-gds,aht-gds-attr,aht-ot-line,aht-ot-line-attr,aht-stk-line,aht-stk-line-attr,alc-type-gds,c-alc-type-gds,alc-type-gds-attr,arh-wth-cli,arh-wth-cli-attr,arh-wth-cli-doc,arh-wth-cli-doc-attr,arh-wth-tot,arh-wth-w-p,assortment-matrix-goods,assortment-matrix-goods-attr,c-assortment-matrix-goods,bar-code,bar-code-attr,bar-code-obj-attr,c-bar-code,c-bar-code-attr,c-bar-code-obj-attr,cd-doc-line,c-cd-doc-line,cd-event-log,cd-plu,c-cd-plu,chk-gds-pay,contract-specif,c-contract-specif,contract-specif-attr,dis-gds-rule,c-dis-gds-rule,dis-gds-rule-attr,doc-fbr-gds,c-doc-fbr-gds,doc-fbr-gds-attr,doc-line-attr,c-doc-line-attr,doc-line-sum,c-doc-line-sum,doc-pl,doc-pl-attr,c-doc-pl,doc-pl-pump,doc-pl-pump-attr,c-doc-pl-pump,doc-prts,c-doc-prts,ext-artic,c-ext-artic,ext-artic-attr,c-ext-artic-attr,ext-artic-db,ext-artic-db-attr,ext-artic-host,ext-artic-host-attr,ext-artic-obj,ext-artic-obj-attr,factur-connect-line,fbr-history,fbr-gds-obj,c-fbr-gds-obj,fbr-gds-obj-attr,c-fbr-gds-obj-attr,fbr-pln-line,c-fbr-pln-line,c-fbr-prn,fbr-prn-gds,c-fbr-prn-gds,fbr-prn-gds-attr,fbr-recipe,fbr-recipe-gds,fin-gds-part,fin-gds-part-attr,c-fin-gds-part,c-gds-hist,gds-add-charges,gds-add-charges-attr,c-gds-add-charges,c-gds-add-charges-attr,gds-host-attr,c-gds-host-attr,gds-obj,c-gds-obj,c-gds-obj-ref,gds-obj-attr,c-gds-obj-attr,gds-obj-flag,gds-obj-flag-attr,gds-obj-prop,gds-obj-prop-attr,c-gds-obj-prop,gds-season,gds-season-attr,c-gds-season,c-goods,goods-attr,c-goods-attr,hold-sale,hold-goods,hold-purch,hold-purch-supp-gds,hold-sale-attr,hold-goods-attr,hold-purch-attr,hold-purch-supp-gds-attr,icnt-line,ord-cons-line-attr,ord-dtl,c-ord-dtl,ord-line,c-ord-line,c-ord-line-attr,ord-line-attr,ord-line-rcv,ord-rcv-line-attr,parts-attr,parts-add,c-parts-add,parts-add-attr,c-parts-attr,parts-obj-attr,c-parts-obj-attr,parts-root,parts-root-attr,c-parts-root,pl-gds,c-pl-gds,c-pl-gds-obj,pl-gds-attr,c-pl-gds-attr,c-plc-hist,c-pmp-hist,pl-gds-pump,c-pl-gds-pump,pl-gds-pump-attr,c-pl-gds-pump-attr,price-all,rcs-retail1product,recipe,c-recipe,c-recipe-gds,recipe-gds,recipe-develop,c-recipe-develop,c-recipe-hist,rvs-line,rvs-line-attr,c-rvs-line,rvs-pump,rvs-line-pump,rvs-line-pump-attr,c-rvs-line-pump,s-coeff,c-s-coeff,s-coeff-attr,schet-fact-line,c-schet-fact-line,tax-rate-gds,tax-rate-gds-attr,turnover-buyer-gds,turnover-buyer-gds-attr,user-login-action-item,user-login-action-role,varianty-delivery-gds-obj,c-varianty-delivery-gds-obj,wth-dtl,c-wth-dtl,wth-gds,c-wth-gds,wth-gds-attr,c-wth-gds-attr,wth-dtl,c-wth-dtl,wth-parts,c-wth-parts,xyz-analysis-gds-obj,xyz-analysis-gds-obj-attr,xyz-analysis-goods,xyz-analysis-goods-attr,egais-gds,c-egais-gds,vsd,c-vsd,gds-mercury,c-gds-mercury,PromoGift,PromoGoods,c-PromoGift,c-PromoGoods,OperServ,c-OperServ,c-goods-attr-any,utd-lines,c-utd-marking-lines,c-utd-lines,marking-lines,utd-marking-lines,marking,c-contract-specif-attr,c-marking,order-line,c-order-line,shift-param,shift-diff":U )
+     2516         .
+     2517         run waitfram-show in this-procedure
+     2518           ( input substitute( "Переименование кода товара &1. Обработка таблицы &2", old-gds-code, v-tbl-name )
+     2519           ).
+     2520         run ren-gds-code in this-procedure
+     2521           ( input v-tbl-name
+     2522            ,input old-gds-key-rec
+     2523            ,input old-gds-code
+     2524            ,input new-gds-code
+     2525            ,input "":U
+     2526            ,input "":U
+     2527            ,input "":U
+     2528           ) no-error.
+     2529         if error-status :error then do:
+     2530           undo, return error substitute( "&1. Ошибка при переименовании кода товара в таблице &2&3&4&3&5"
+     2531                                         ,vss-workfile
+     2532                                         ,v-tbl-name
+     2533                                         ,chr(10)
+     2534                                         ,error-status :get-message(1)
+     2535                                         ,return-value
+     2536                                       ) .
+     2537         end.
+     2538       end.
+     2539       run waitfram-show in this-procedure
+     2540         (input substitute( "Переименование кода товара &1. Обработка таблицы &2", old-gds-code, 'goods':U )
+     2541         ).
+     2542       run ren-gds-code in this-procedure
+     2543         ( input 'goods':U
+     2544          ,input old-gds-key-rec
+     2545          ,input old-gds-code
+     2546          ,input new-gds-code
+     2547          ,input "":U
+     2548          ,input "":U
+     2549          ,input "":U
+     2550         ) no-error.
+     2551       if error-status :error then do:
+     2552         undo, return error substitute( "&1. Ошибка при переименовании кода товара в таблице &2&3&4&3&5"
+     2553                                       ,vss-workfile
+     2554                                       ,'goods':U
+     2555                                       ,chr(10)
+     2556                                       ,error-status :get-message(1)
+     2557                                       ,return-value
+     2558                                     ) .
+     2559       end.
+     2560       run waitfram-show in this-procedure
+     2561         (input substitute( "Переименование кода товара &1. Создание записи истории", old-gds-code )
+     2562         ).
+     2563       run goodsh_write-goods-proc in this-procedure
+     2564         ( buffer buf_rename_goods
+     2565          ,input integer('9':U)
+     2566          ,input 'ren-gdsc':U
+     2567          ,input string( old-gds-code )
+     2568         ) .
+     2569     end.
+     2570     run waitfram-hide in this-procedure .
+     2571     return .
+     2572   end.
+     2573   procedure invalidate-md5-signature :
+     2574     define buffer buf_archive-history for ub.archive-history .
+     2575     do
+     2576     on error undo, return error return-value
+     2577     :
+     2578       define variable v-create-chip-num as integer   no-undo .
+     2579       for each buf_archive-history exclusive-lock
+     2580         where buf_archive-history.file-valid = true
+     2581       break
+     2582       by buf_archive-history.obj-type
+     2583       by buf_archive-history.obj-code
+     2584       by buf_archive-history.archive-type
+     2585       on error undo, return error return-value
+     2586       :
+     2587         if first-of(buf_archive-history.archive-type)
+     2588         then do:
+     2589           run utl/arhiscr.p
+     2590             (input  buf_archive-history.obj-type
+     2591             ,input  buf_archive-history.obj-code
+     2592             ,input  buf_archive-history.archive-type
+     2593             ,input  'ren-gds-code':U
+     2594             ,input  ""
+     2595             ,input  ""
+     2596             ,input  0
+     2597             ,input  ""
+     2598             ,input  ""
+     2599             ,input  ?
+     2600             ,output v-create-chip-num
+     2601             ) .
+     2602         end.
+     2603         assign
+     2604           buf_archive-history.file-valid            = false
+     2605           buf_archive-history.file-invalid-chip-num = v-create-chip-num
+     2606         .
+     2607       end.
+     2608     end.
+     2609   end procedure.

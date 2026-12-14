@@ -1,0 +1,1290 @@
+        1   using ibs.th.skt.*.
+        2   using ibs.th.skt.Commands.*.
+        3   using ibs.th.skt.ControlledClients.*.
+        4   using ibs.th.skt.Adapters.*.
+        5   block-level on error undo, throw.
+        6   class ibs.th.skt.Commands.TSDCommand inherits ICommandProc:
+        7     define override public property vss-revision    as character no-undo init "$Revision:$":U get .
+        8     define override public property vss-author      as character no-undo init "$Author:$":U get.
+        9     define override public property vss-date        as character no-undo init "$Date:$":U get.
+       10     define override public property vss-workfile    as character no-undo init "$Workfile:$":U get.
+       11     define override public property vss-archive     as character no-undo init "$Archive:$":U get.
+       12     define override public property vss-description as character no-undo init "Обработка запросов в сокет по ТСД" get.
+       13      define variable is-ProcArch64 as logical  no-undo init no.
+       14   define temp-table TempTrnDoc no-undo
+       15     field line-num     as integer
+       16     field ext-doc-code as character
+       17     field doc-date     as date
+       18     field ext-doc-type as character
+       19     field cli-type     as character
+       20     field cli-code     as integer
+       21     field obj-type     as character
+       22     field obj-code     as integer
+       23     field ps           as character
+       24     field Status_      as character
+       25     field Flags_       as integer
+       26     index pi line-num ext-doc-code .
+       27   define temp-table TempDocLine no-undo
+       28     field line-num     as integer
+       29     field gds-code     as integer
+       30     field doc-qnty     as decimal
+       31     field fact-qnty    as decimal
+       32     field price-rubl   as decimal
+       33     field RowSum       as decimal
+       34     field vat-pc       as decimal
+       35     field b-code       as character
+       36     field is-tsd-qnty  as logical   init no
+       37     field aclMarksList as character
+       38     field PartIDTH     as character
+       39     field Flags_       as integer
+       40     field NotDict      as logical
+       41     index pi
+       42     line-num
+       43     gds-code
+       44     .
+       45   define temp-table TempDocLineIsTSD like TempDocLine.
+       46   define temp-table TempDocLineTSD no-undo
+       47     field gds-code     as integer
+       48     field doc-qnty     as decimal
+       49     field fact-qnty    as decimal
+       50     field artic        as character
+       51     field prod-code    as integer
+       52     field prod-type    as character
+       53     field Flags_error  as logical
+       54     field mark-type    as character
+       55     field mark         as character
+       56     field mark-parent  as character
+       57     index pi
+       58     artic
+       59     prod-code
+       60     prod-type
+       61     mark
+       62     .
+       63   define temp-table TempMarkLine no-undo
+       64     field DocName    as character
+       65     field MarkCode   as character
+       66     field PartIDTH   as character
+       67     field Sts        as character
+       68     field MarkParent as character
+       69     field QntyBox    as character
+       70     index pi
+       71     DocName
+       72     MarkCode
+       73     .
+       74     define temp-table TempTSDSetting no-undo
+       75     field sn   as character
+       76     field obj-code  as integer
+       77     field obj-type as character
+       78     field version_ as character
+       79     field lastDate as datetime
+       80     index pi
+       81     sn
+       82     .
+       83     define temp-table TempTrnLineMT no-undo
+       84     field lineid    as integer
+       85     field docname   as character
+       86     field pos       as integer
+       87     field goodsid   as integer
+       88     field goodsname as character
+       89     field UnitBC    as character
+       90     field BC        as character
+       91     field Price_    as character
+       92     field DocQnty   as character
+       93     field FactQnty  as character
+       94     field AlcCode   as character
+       95     field PartIDTH  as character
+       96     field NotDict   as logical
+       97   index pi docname lineid.
+       98   define temp-table TempMarkLineMT no-undo
+       99     field LineId   as integer
+      100     field DocName  as character
+      101     field MarkCode as character
+      102     field PartIDTH as character
+      103     field Sts      as character
+      104     field MarkParent as character
+      105   index pi DocName MarkCode.
+      106   define temp-table TempTrnDocMT no-undo
+      107     field DocName    as character
+      108     field DocType    as character
+      109     field Complete_  as logical
+      110     field Status_    as character
+      111     field ClientID   as integer
+      112     field ClientType as character
+      113     field ObjectID   as integer
+      114     field ObjectType as character
+      115     field UserID_    as character
+      116     field UserName   as character
+      117     field FactSum    as decimal
+      118     field StartDate  as character
+      119     field Flags_     as integer
+      120   index pi DocName.
+      121     define variable mdelFile as character no-undo init "DBInit.exe System.Data.SQLite.dll".
+      122     define variable mdelFilezp as character no-undo init "DBInit.exe,System.Data.SQLite.dll".
+      123     method private void deletefileAfter(resp as class IResponse, idir as char):
+      124     end.
+      125     define public property ErrStatus as logical no-undo
+      126       get.
+      127       private set.
+      128     define public property TsdMes as longchar no-undo
+      129       get.
+      130       private set.
+      131     define private variable tsd         as class     TSD no-undo.
+      132     define private variable fileSend         as class     FileSend no-undo.
+      133     define private variable i           as integer   no-undo.
+      134     define private variable userId_     as character no-undo.
+      135     define private variable sn          as character no-undo.
+      136     define private variable hndlSocket  as handle    no-undo.
+      137     define private variable millisec    as integer   no-undo.
+      138     define variable HTTPError as longchar no-undo.
+      139     define variable myPID as int64 no-undo.
+      140     define variable myCompUser as character no-undo.
+      141     define variable myflagsDoc     as class flagsdoc     no-undo.
+      142     constructor public TSDCommand (iFileSend as class fileSend):
+      143       super ().
+      144       myflagsDoc = new flagsdoc ().
+      145       DelDontWorkProc().
+      146       define variable myCompName as character no-undo.
+      147       run utl/getpid.p (output myPID,
+      148                         output myCompName,
+      149                         output myCompUser).
+      150       fileSend = iFileSend.
+      151       define variable tempStr       as char     no-undo.
+      152       HTTPError = substitute("HTTP/1.1 500 Internal Server Error&1Server: 4GL&1Content-Type: text/html&1ETag: &3&4&2",
+      153                            chr(13) + chr(10),
+      154                            chr(13) + chr(10) + chr(13) + chr(10) ,
+      155                            "&1",
+      156                            "&2").
+      157       os-command silent value( 'set processor_Architecture >procarch') .
+      158       if search ("procarch") = ?
+      159       then do:
+      160         logWrite:WriteFileToLog ( "Не найден файл с данными PROCESSOR_ARCHITECTURE, проверьте настройки propath - должен быть указан путь рабочий директории").
+      161         ErrStatus = true.
+      162         return.
+      163       end.
+      164       input from value (search('procarch')) no-convert.
+      165       import tempStr.
+      166       if not index ("PROCESSOR_ARCHITEW6432=AMD64", tempStr) = 0
+      167         then assign is-ProcArch64 = true.
+      168       input close.
+      169       tsd = new tsd().
+      170     end constructor.
+      171     define variable mEmptyConstr as logical no-undo.
+      172     constructor public TSDCommand ():
+      173         this-object(new fileSend()).
+      174         mEmptyConstr = yes.
+      175     end.
+      176     method private void startStep(msg as char):
+      177       logWrite:WriteDebugLog(msg).
+      178     end.
+      179     method private void endStep(msg as char):
+      180        logWrite:WriteDebugLog(msg).
+      181     end.
+      182     method public character copyDbInit(idir as char, input vProt as character ):
+      183        if vProt > ""
+      184        then do:
+      185           define variable vfileDbInit as character no-undo.
+      186           vfileDbInit = "exe/DBInit_" + replace (vProt,".","_") +  ".exe".
+      187           if (search(vfileDbInit)) eq ?
+      188           then do:
+      189              return error "Не найден файл " + vfileDbInit + " для версии протокола " + vProt.
+      190           end.
+      191        end.
+      192        else do:
+      193           vfileDbInit = "exe/DBInit_0.exe".
+      194        end.
+      195        os-copy value(search(vfileDbInit)) value (idir + "\DBInit.exe").
+      196        logWrite:WriteDebugLog("Используем " + vfileDbInit).
+      197        if is-ProcArch64
+      198        then do:
+      199           os-copy value(search("exe/x64/System.Data.SQLite.dll")) value (idir + "\System.Data.SQLite.dll").
+      200        end.
+      201        else do:
+      202           os-copy value(search("exe/x86/System.Data.SQLite.dll")) value (idir + "\System.Data.SQLite.dll").
+      203        end.
+      204        return search(idir + "\DBInit.exe").
+      205     end.
+      206     method public void Execute_( input req as IRequest, resp as class IResponse, list-par as char ):
+      207       DelOldDir().
+      208       ErrStatus = false.
+      209       define variable mbuffer       as memptr   no-undo.
+      210       define variable mbuffer1      as memptr   no-undo.
+      211       define variable tempLongCh    as longchar no-undo.
+      212       define variable glog          as logical  no-undo.
+      213       define variable vMesForTsd as character no-undo.
+      214        do on error undo, leave:
+      215          define variable vOk as logical no-undo.
+      216          define variable vdir as character no-undo.
+      217          vdir = crDir().
+      218          resp:ParamWait:setParam("WorkDir",vdir).
+      219          deleteFileAfter(resp,vdir).
+      220          os-delete value (search (vdir + "\MT_documentsSend.txt")) no-error.
+      221          os-delete value (search (vdir + "\MT_lineSend.txt")) no-error.
+      222          os-delete value (search (vdir + "\MT_MarkLinesSend.txt")) no-error.
+      223          os-delete value (search (vdir + "\MT_documentsSend.csv")) no-error.
+      224          startStep('Начало выгрузка из базы ТСД').
+      225          define variable vobjtype as character no-undo.
+      226          logWrite:LogStr = "".
+      227          if    get-size(req:ContentBuff) eq 0
+      228             or get-size(req:ContentBuff) eq ?
+      229          then
+      230             os-delete value (search (vdir + "\documents_tsd.s3db")).
+      231          else
+      232             copy-lob
+      233                from  object req:ContentBuff
+      234                to file vdir + "\documents.s3db"
+      235                no-convert
+      236             no-error .
+      237          if session:debug-alert
+      238          then do:
+      239             os-delete value (search (vdir + "\documents_tsd.s3db")) no-error.
+      240             if    get-size(req:ContentBuff) ne 0
+      241               and get-size(req:ContentBuff) ne ?
+      242             then
+      243             copy-lob
+      244                from  object req:ContentBuff
+      245                to file vdir + "\documents_tsd.s3db"
+      246                no-convert
+      247             no-error .
+      248          end.
+      249          vobjtype = entry (1, list-par, "?").
+      250          if vobjtype eq "" or vobjtype eq ?
+      251          then do:
+      252            vMesForTsd = "Не задан тип объекта".
+      253            logWrite:WriteFileToLog ( vMesForTsd).
+      254            return.
+      255          end.
+      256          else if vobjtype eq "shop"
+      257          then
+      258             vobjtype = 'маг':U.
+      259          else if vobjtype eq "stock"
+      260          then
+      261             vobjtype = 'скл':U.
+      262          else if vobjtype eq "cmp"
+      263          then
+      264             vobjtype = 'орг':U.
+      265          tsd:ObjCode = integer (entry (2, list-par, "?")) no-error.
+      266          if error-status:error
+      267          then do:
+      268            vMesForTsd  = "Не задан код объекта".
+      269            logWrite:WriteFileToLog ( vMesForTsd).
+      270            return.
+      271          end.
+      272          assign
+      273          tsd:ObjType = vobjtype
+      274          tsd:ReqType = entry (3, list-par, "?")
+      275          tsd:CurrDecSeparator = entry (4, list-par, "?")
+      276          tsd:IsMarkOn = if entry (5, list-par, "?") = "true" then true else false
+      277          no-error.
+      278          if tsd:checkObj(tsd:ObjType,tsd:ObjCode)
+      279          then do:
+      280             define variable vProt as character no-undo.
+      281             vProt = req:HeadHTTP:getValue("TSD-protocol").
+      282             define variable vDbinit as character no-undo.
+      283             vDbinit = copyDbInit(vdir ,vProt) no-error.
+      284             if error-status:error
+      285             then do:
+      286                vMesForTsd = return-value.
+      287                return.
+      288             end.
+      289             define variable vpid as integer no-undo.
+      290             vpid = runProc(vdir ,vDbinit + ' ExpDoc 30 31 >DBInitExpDoc.txt').
+      291             resp:condition = resp:STSlist:WriteStatusAndWait:NameProp.
+      292             resp:ParamWait:setParam("pid",string(vpid)).
+      293             resp:ParamWait:setParam("status","Step1").
+      294             vOk = true.
+      295          end.
+      296          else do:
+      297             vMesForTsd = substitute ("Обекта &1&2 нет в текущей базе данных.", tsd:ObjType, tsd:ObjCode).
+      298          end.
+      299          finally:
+      300            if (vOk ne true)
+      301            then do:
+      302               if (vMesForTsd > "")
+      303               then do:
+      304                  writeSockError (req:HndlSocket, vMesForTsd).
+      305               end.
+      306               ErrStatus = true.
+      307            end.
+      308          end finally.
+      309       end.
+      310     end method.
+      311     method private character  waitWriteFile(ifileName as character):
+      312          define variable vi as integer no-undo.
+      313          define variable vsize as int64 no-undo.
+      314          block-size:
+      315          do vi = 1 to 50:
+      316            file-info:file-name = ifileName.
+      317            vsize = file-info:file-size.
+      318            run gbl/pause.p( 1000).
+      319            if     vsize ne ?
+      320               and vsize eq file-info:file-size
+      321            then
+      322               leave block-size.
+      323         end.
+      324          if vsize eq ? or vsize eq 0
+      325          then do:
+      326             logWrite:WriteFileToLog ( substitute ("Не найден файл &1 базы данных, для отсылки на TSD, проверьте настройки propath - должен быть указан путь рабочий директории",ifileName)).
+      327             ErrStatus = true.
+      328             return ?.
+      329          end.
+      330          assign
+      331            file-info:file-name = ifileName
+      332          .
+      333          return file-info:file-name.
+      334     end.
+      335     method override public void ContinueExecution( input req as IRequest, input resp as IResponse ):
+      336       DelOldDir().
+      337       ErrStatus = false.
+      338       define variable tempLongCh    as longchar no-undo.
+      339       define variable mbuffer       as memptr   no-undo.
+      340       define variable mbuffer1      as memptr   no-undo.
+      341       define variable glog          as logical  no-undo.
+      342       hndlsocket = req:HndlSocket.
+      343       define variable vPid as integer no-undo.
+      344       vpid = int64(resp:ParamWait:getParamValue("pid")).
+      345       if vpid ne ? and IsProcessRunning(vpid) > 0
+      346       then
+      347          return.
+      348       define variable vdir as character no-undo.
+      349       vdir = resp:ParamWait:getParamValue("WorkDir").
+      350       define variable vStatus as character no-undo.
+      351       vStatus = resp:ParamWait:getParamValue("status").
+      352       if vStatus eq "dictionaries"
+      353       then do:
+      354          logWrite:WriteFileToLog(vdir + "\DBInitDict.txt","IBM866").
+      355          define variable vFile as character no-undo.
+      356          vfile = waitWriteFile(vdir + "\dictionaries_new.s3db").
+      357          if vfile ne ?
+      358            then
+      359            filesend:sendfile(resp, vfile).
+      360         else do:
+      361            writeSockError (req:HndlSocket, substitute("&1 &2", "При обмене возникли ошибки.",logWrite:LogStr)).
+      362            resp:condition = resp:STSlist:ReciveCommand:NameProp.
+      363         end.
+      364       end.
+      365       else if vStatus eq "step1"
+      366       then do transaction:
+      367          vpid = ?.
+      368          if not hndlSocket:connected()
+      369          then do:
+      370             resp:condition = resp:STSlist:WriteResponse:NameProp.
+      371             return.
+      372          end.
+      373          define variable vProt as character no-undo.
+      374          vProt = req:HeadHTTP:getValue("TSD-protocol").
+      375          logWrite:WriteFileToLog(vdir + "\DBInitExpDoc.txt","IBM866").
+      376          run gbl/pause.p( 1000).
+      377          endStep('Завершена выгрузка из базы ТСД').
+      378          startStep('Начало загрузки документов.').
+      379             if not parseCSV(vdir,vProt ne "1.0" and vProt ne "2.0" and vProt ne "" and vProt ne ?)
+      380             then do:
+      381             end.
+      382          endStep('Завершена загрузки документов.').
+      383          startStep('Начало выгрузки накладных.').
+      384          tsd:clear().
+      385          tsd:getWB().
+      386          endStep('Завершена выгрузка накладных').
+      387          startStep('Начало выгрузки ЭДО.').
+      388          tsd:getUTDDoc(req:HeadHTTP:getValue("TSD-protocol")).
+      389          endStep('Завершена выгрузка ЭДО').
+      390          if (vProt = "1.0" or vProt = "2.0" or vProt eq "")
+      391          then do:
+      392             tsd:docPrint(vdir).
+      393             tsd:docLinePrint(vdir).
+      394             tsd:docLineMarkPrint(vdir).
+      395          end.
+      396          else do:
+      397             tsd:docPrint("csv","utf-8",vdir).
+      398          end.
+      399          startStep('Начало загрузки документов в ТСД.').
+      400          os-delete value(vdir + "\documents_new.s3db").
+      401          if not hndlSocket:connected()
+      402          then do:
+      403             resp:condition = resp:STSlist:WriteResponse:NameProp.
+      404             return.
+      405          end.
+      406          vpid = runProc(vdir, vdir + '\DBInit.exe Doc 30 31 >DBInitDoc.txt'
+      407          + chr(10) + 'rename documents.s3db documents_new.s3db'
+      408          + chr(10) + "del /q " +  mdelFile).
+      409          catch exAppErrors as class Progress.Lang.AppError :
+      410               undo ,throw exAppErrors.
+      411            end catch .
+      412            catch exProErrors as class Progress.Lang.ProError :
+      413               undo ,throw exProErrors.
+      414            end catch .
+      415            catch exAnyErrors as class Progress.Lang.Error:
+      416               undo ,throw exAnyErrors.
+      417            end catch .
+      418          finally:
+      419             resp:condition = resp:STSlist:WriteStatusAndWait:NameProp.
+      420             resp:ParamWait:setParam("pid",string(vpid)).
+      421             resp:ParamWait:setParam("status","Step2").
+      422          end.
+      423       end.
+      424       else if vStatus eq "step2"
+      425       then do on error undo, leave:
+      426         if vpid = ?
+      427         then do:
+      428            resp:condition = resp:STSlist:WriteResponse:NameProp.
+      429            return.
+      430         end.
+      431         logWrite:WriteFileToLog(vdir + "\DBInitDoc.txt").
+      432         endStep('Завершена загрузка документов в ТСД.').
+      433         if not hndlSocket:connected()
+      434          then do:
+      435             resp:condition = resp:STSlist:WriteResponse:NameProp.
+      436             return.
+      437          end.
+      438         resp:condition = resp:STSlist:ReciveCommand:NameProp.
+      439         vfile = waitWriteFile(vdir + "\documents_new.s3db").
+      440         if vfile ne ?
+      441            then
+      442            filesend:sendfile(resp, vfile).
+      443         else do:
+      444            writeSockError (req:HndlSocket, substitute("&1 &2", "При обмене возникли ошибки.",logWrite:LogStr)).
+      445            resp:condition = resp:STSlist:ReciveCommand:NameProp.
+      446         end.
+      447       end.
+      448     end.
+      449     method private int64 dumpDistric(idir as char, iprotocol as char):
+      450        define variable tempStr       as char     no-undo.
+      451        define variable vMesForTsd as character no-undo.
+      452         os-delete value(searchfile(idir + "\dictionaries.s3db")).
+      453         os-delete value(searchfile(idir + "\dictionaries_new.s3db")).
+      454         startStep("Начало конвертации справочника.").
+      455         define variable vDbinit as character no-undo.
+      456         vDbinit = copyDbInit(idir,iprotocol) no-error.
+      457         if error-status:error
+      458         then do:
+      459            ErrStatus = true.
+      460            return error return-value.
+      461         end.
+      462         return runProc(idir, vDbinit + ' Dict 30 31 >DBInitDict.txt'
+      463         + chr(10) + 'rename dictionaries.s3db dictionaries_new.s3db'
+      464         + chr(10) + "del /q " +  mdelFile) .
+      465      end.
+      466       define variable mType    as character no-undo.
+      467       define variable mVersion as character no-undo.
+      468       define variable mObjType as character no-undo .
+      469       define variable mObjCode as character no-undo .
+      470       define variable mSN      as character no-undo .
+      471     method public override void Execute_( input req as IRequest, resp as class IResponse ):
+      472     DelOldDir().
+      473     ErrStatus = false.
+      474     do transaction:
+      475       define variable contLength as integer   no-undo.
+      476       define variable strLog     as character no-undo.
+      477       define variable str        as character no-undo.
+      478       define buffer buf_bar-code  for ub.bar-code.
+      479       define buffer buf_prod-bc   for ub.prod-bc.
+      480       define buffer buf_place     for ub.place.
+      481       define buffer bfTempDocLine for TempDocLine.
+      482       if req:HeadHTTP:queryAdr eq "tsd/doc"
+      483       then do:
+      484          Execute_ (req,resp,req:HeadHTTP:userAgent).
+      485          return.
+      486       end.
+      487       define variable hRoot       as handle    no-undo.
+      488       define variable hDoc        as handle    no-undo.
+      489       create x-document hDoc.
+      490       hDoc:encoding = "utf-8".
+      491       hDoc:load("longchar",req:Content,no).
+      492       tsd:CP = hDoc:encoding.
+      493       if hDoc:encoding <> "windows-" + session:charset then
+      494       do:
+      495         req:convertContentInCharset(hDoc:encoding).
+      496         delete object hDoc.
+      497         create x-document hDoc.
+      498         hDoc:load("longchar",req:Content,no).
+      499       end.
+      500       hDoc:encoding = if session:charset begins "12" then "windows-" + session:charset else session:charset.
+      501       create x-noderef  hRoot.
+      502       hDoc:get-document-element(hRoot) .
+      503       assign
+      504         tsd:ObjCode = integer (substring (hRoot:get-attribute("to"), 4))
+      505       no-error.
+      506       if error-status:error
+      507       then do:
+      508          writeSockError(req:HndlSocket,substitute ("Код магазина '&1' должен быть числом ",substring (hRoot:get-attribute("to"), 4))).
+      509          return.
+      510       end.
+      511       assign
+      512         tsd:ObjType = substring (hRoot:get-attribute("to"), 1, 3)
+      513         tsd:ReqType = hRoot:get-attribute("item")
+      514         tsd:ResType = hRoot:get-attribute("responseType")
+      515         tsd:CurrDecSeparator = hRoot:get-attribute("currDecSeparator")
+      516         tsd:IsMarkOn = if hRoot:get-attribute("MarksReg") = "true" then true else false
+      517         .
+      518         if tsd:ResType eq "xml"
+      519         then do:
+      520            resp:Content-Type = "text/xml; charset=" + tsd:CP.
+      521         end.
+      522         else if tsd:ResType eq "json"
+      523         then
+      524          resp:Content-Type = "application/json; charset=" + tsd:CP.
+      525         else if tsd:ResType eq "csv"
+      526         then
+      527          resp:Content-Type = "text/csv; charset=" + tsd:CP.
+      528       hndlsocket = req:HndlSocket.
+      529       case tsd:ReqType :
+      530           when "SETTINGS" then
+      531           do:
+      532             parseXML(hRoot).
+      533             tsd:Check_().
+      534             tsd:ResType = "xml".
+      535             resp:Content-Type = "text/csv".
+      536           end.
+      537           when "getSETTINGS" then
+      538           do:
+      539             parseXML(hRoot).
+      540             tsd:getSETTINGS().
+      541             tsd:ResType = "xml".
+      542             resp:Content-Type = "text/xml; charset=" + tsd:CP.
+      543           end.
+      544           when "getListVersions" then
+      545           do:
+      546             parseXML(hRoot).
+      547             tsd:getListVersions().
+      548             tsd:ResType = "xml".
+      549             resp:Content-Type = "text/xml; charset=" + tsd:CP.
+      550           end.
+      551         when "getVersion" then
+      552           do:
+      553             parseXML(hRoot).
+      554             define variable vfile as character no-undo.
+      555             vfile = tsd:getFileVersion(mType, mVersion).
+      556             if vfile ne ?
+      557             then do:
+      558                logWrite:WriteFileToLog (substitute ("Подготавливаем файл &1 к отправке ",vfile)).
+      559                filesend:sendfile(resp, vfile).
+      560                return.
+      561             end.
+      562             else do:
+      563                tsd:SomeStr = tsd:getStatusXml(false, substitute ("Нет файла для устройства '&1' и версии '&2'", mType, mVersion)).
+      564                tsd:ResType = "xml".
+      565                resp:Content-Type = "text/xml" + (if tsd:cp ne "windows-1251" then "; charset=" + tsd:CP else "").
+      566             end.
+      567           end.
+      568           when "PrintTicket" then
+      569           do:
+      570             for each ub.Code exclusive-lock where ub.Code.parent = "TiketPrint":
+      571                 delete ub.Code .
+      572             end.
+      573             tsdmes = "".
+      574             if parseXML(hRoot)
+      575             then do:
+      576               tsd:SomeStr = tsd:getStatusXml(true,"" ).
+      577           end.
+      578           else do:
+      579                tsdmes = substring (tsdmes, 2 ).
+      580                tsd:SomeStr = tsd:getStatusXml (false, tsdmes).
+      581             end.
+      582             tsd:ResType = "xml".
+      583             resp:Content-Type = "text/xml; charset=" + tsd:CP.
+      584           end.
+      585         when "TH_ALL" then
+      586           do:
+      587             if not tsd:checkObj(tsd:ObjType, tsd:ObjCode)
+      588             then do:
+      589                logWrite:WriteFileToLog( substitute (" !!! Для тех кто на подводной лодке. Обекта &1&2 нет в текущей базе данных.",tsd:ObjType,tsd:ObjCode)).
+      590             end.
+      591             tsd:cp = "utf-8".
+      592             define variable vProtocol as character no-undo.
+      593             vProtocol = req:HeadHTTP:getValue("TSD-protocol").
+      594             if (vProtocol ne "1.0" and vProtocol ne "2.0" and vProtocol ne "" and vProtocol ne ?)
+      595             then do:
+      596                tsd:ResType = "csv".
+      597             end.
+      598             define variable vdir as character no-undo.
+      599             vdir = crDir().
+      600             resp:ParamWait:setParam("WorkDir",vdir).
+      601             deleteFileAfter(resp,vdir).
+      602             tsd:usersClear().
+      603             startStep('Начало кеширования справочника пользователей.').
+      604             tsd:WriteUsers(vdir).
+      605             endStep('Завершено кеширование справочника пользователей.').
+      606             startStep('Начало кеширования справочника объектов.').
+      607             tsd:objectsClear().
+      608             tsd:WriteObjects(vdir).
+      609             endStep('Завершено кеширование справочника объектов.').
+      610             startStep('Начало кеширования справочника контрагентов.').
+      611             tsd:WriteClients(vdir).
+      612             endStep('Завершено кеширование справочника контрагентов.').
+      613             startStep('Начало кеширования справочника товаров и штрих-кодов.').
+      614             tsd:getGoodsAndBarcodes(req:HeadHTTP:getValue("TSD-protocol"),vdir).
+      615             endStep('Завершено кеширование справочника товаров и штрих-кодов.').
+      616             str = 'dictionaries'.
+      617             define variable vpid as integer no-undo.
+      618             vpid = dumpDistric(vdir,req:HeadHTTP:getValue("TSD-protocol")).
+      619             resp:condition = resp:STSlist:WriteStatusAndWait:NameProp.
+      620             resp:ParamWait:setParam("pid",string(vpid)).
+      621             resp:ParamWait:setParam("status",str).
+      622           end.
+      623         when "TH_WB" then
+      624           do:
+      625             tsd:docClear().
+      626             startStep('Начало кеширования документов.').
+      627             tsd:GetWB().
+      628             tsd:getUTDDoc(req:HeadHTTP:getValue("TSD-protocol")).
+      629             endStep('Завершено кеширование документов.').
+      630             tsd:docWrite().
+      631           end.
+      632         when "TH_users" then
+      633           do:
+      634             tsd:usersClear().
+      635             tsd:GetUsers ().
+      636             tsd:UsersPrint(tsd:ResType).
+      637           end.
+      638         when "TH_objects" then
+      639           do:
+      640             tsd:objectsClear().
+      641             tsd:getObjects().
+      642             tsd:ObjectsPrint(tsd:ResType).
+      643           end.
+      644         when "TH_clients" then
+      645           do:
+      646             tsd:ClientsClear ().
+      647             tsd:getClients().
+      648             tsd:ClientsPrint(tsd:ResType).
+      649           end.
+      650         when "TH_goods" then
+      651           do:
+      652             tsd:GoodsClear().
+      653             tsd:getGoods().
+      654             tsd:GoodsPrint(tsd:ResType,?).
+      655           end.
+      656         when "TH_barcodes" then
+      657           do:
+      658             tsd:BarcodesClear().
+      659             tsd:getBarcodes(req:HeadHTTP:getValue("TSD-protocol")).
+      660             tsd:BarcodesPrint(tsd:ResType, ?, req:HeadHTTP:getValue("TSD-protocol")).
+      661           end.
+      662        when "TH_goodsAndBarcodes" then
+      663           do:
+      664             tsd:GoodsAndBarcodesClear().
+      665             tsd:getGoodsAndBarcodes(yes, yes, req:HeadHTTP:getValue("TSD-protocol")).
+      666             tsd:GoodsAndBarcodesPrint(tsd:ResType,?, req:HeadHTTP:getValue("TSD-protocol")).
+      667           end.
+      668         when "WAYBILL" then
+      669           do:
+      670             parseXML(hRoot).
+      671             for each TempDocLine no-lock where not TempDocLine.b-code matches ("*" + string (TempDocLine.gds-code) + "*"):
+      672               find first bfTempDocLine where bfTempDocLine.gds-code = TempDocLine.gds-code and bfTempDocLine.b-code matches ( "*" + string (bfTempDocLine.gds-code) + "*")  no-error.
+      673               find buf_bar-code where
+      674                 buf_bar-code.gds-code = TempDocLine.gds-code and TempDocLine.b-code matches ("*" + string(buf_bar-code.b-code)+ "*") no-error.
+      675               if not available buf_bar-code then do:
+      676                 find first buf_prod-bc where buf_prod-bc.b-str = TempDocLine.b-code no-error.
+      677                 if available buf_prod-bc
+      678                 then do:
+      679                   find first buf_bar-code where buf_bar-code.b-code = buf_prod-bc.b-code and buf_bar-code.gds-code = TempDocLine.gds-code no-error.
+      680                 end.
+      681                 if not available buf_bar-code then do:
+      682                   logWrite:LogStr = 'Отправлен ответ на запрос типа "WAYBILL".' + chr(10) + "Не известный штрих-код:" + TempDocLine.b-code.
+      683                   logWrite:WriteFileToLog( "Не известный штрих-код:" + TempDocLine.b-code).
+      684                   writeSockError(HndlSocket, "Не известный штрих-код:" + TempDocLine.b-code).
+      685                 end.
+      686               end.
+      687               if not available bfTempDocLine
+      688               then do:
+      689                 create bfTempDocLine.
+      690                 assign
+      691                   bfTempDocLine.gds-code = TempDocLine.gds-code
+      692                   bfTempDocLine.b-code = string (TempDocLine.gds-code)
+      693                 .
+      694               end.
+      695               assign
+      696                 bfTempDocLine.doc-qnty  = bfTempDocLine.doc-qnty + TempDocLine.doc-qnty * buf_bar-code.cli-base-rate
+      697                 bfTempDocLine.fact-qnty = bfTempDocLine.fact-qnty + TempDocLine.fact-qnty * buf_bar-code.cli-base-rate
+      698                 bfTempDocLine.RowSum    = bfTempDocLine.RowSum + TempDocLine.RowSum
+      699                 .
+      700               delete TempDocLine.
+      701             end.
+      702             for each TempDocLine no-lock:
+      703               assign
+      704                 TempDocLine.price-rubl = TempDocLine.RowSum / TempDocLine.fact-qnty.
+      705                 .
+      706             end.
+      707             if tsd:ImpWB(table TempTrnDoc, table TempDocLine, table TempMarkLine, userId_)
+      708               then ErrStatus = false.
+      709               else ErrStatus = true.
+      710           end.
+      711         when "INVENTORY" then
+      712           do:
+      713             parseXML(hRoot).
+      714             if tsd:ImpInventory (table TempTrnDoc, table TempDocLine, userId_)
+      715               then ErrStatus = false.
+      716               else ErrStatus = true.
+      717           end.
+      718         otherwise
+      719         do:
+      720           tsd:WriteUnknown().
+      721           tsd:ResType = "xml".
+      722           resp:Content-Type = "text/xml; charset=" + tsd:CP.
+      723         end.
+      724       end.
+      725       case tsd:ReqType :
+      726         when "SETTINGS" then
+      727           do:
+      728             logWrite:WriteFileToLog ( 'Отправлен ответ на запрос типа "SETTINGS".' + chr(10) + logWrite:LogStr).
+      729           end.
+      730         when "TH_ALL" then
+      731           do:
+      732             logWrite:WriteFileToLog ('Обработан запрос типа "TH_ALL".' + chr(10) + logWrite:LogStr).
+      733           end.
+      734         when "TH_WB" then
+      735           do:
+      736             logWrite:WriteFileToLog ('Отправлен ответ на запрос типа "TH_WB".' + chr(10) + logWrite:LogStr).
+      737           end.
+      738         when "WAYBILL" then
+      739           do:
+      740             logWrite:WriteFileToLog ( 'Отправлен ответ на запрос типа "WAYBILL".' + chr(10) + logWrite:LogStr).
+      741           end.
+      742         when "INVENTORY" then
+      743           do:
+      744             logWrite:WriteFileToLog ( 'Отправлен ответ на запрос типа "INVENTORY".' + chr(10) + logWrite:LogStr).
+      745           end.
+      746       end case.
+      747       if not hndlsocket:connected()
+      748          then do:
+      749             resp:condition = resp:STSlist:WriteResponse:NameProp.
+      750             return.
+      751          end.
+      752       mSN = req:HeadHTTP:getValue("TSD-serial").
+      753       mVersion = req:HeadHTTP:getValue("TSD-version").
+      754       if mSN <> "" and mSN ne ? then do:
+      755       find first ub.Code exclusive-lock where ub.Code.code = mSN and ub.Code.parent = "TSDversion" no-error .
+      756       if not available (ub.Code) then do:
+      757           create ub.Code .
+      758           assign
+      759           ub.Code.code = mSN
+      760           ub.Code.parent = "TSDversion"
+      761           ub.Code.nwsubd = yes
+      762           .
+      763       end.
+      764       if mVersion <> "" then ub.Code.misc1 = mVersion .
+      765       if mObjCode <> "" then ub.Code.misc2 = mObjCode .
+      766       if mObjType <> "" then ub.Code.misc3 = mObjType .
+      767       ub.Code.misc4 = string(now,"99/99/9999 HH:MM:SS") .
+      768       end.
+      769       if ErrStatus then
+      770       do:
+      771         writeSock(resp,"").
+      772         if ErrStatus = true then undo.
+      773       end.
+      774       else do:
+      775         if     resp:condition ne resp:STSlist:WriteStatusAndWait:NameProp
+      776            and resp:condition ne resp:STSlist:WaitResult:NameProp
+      777         then do:
+      778         if tsd:ResType eq "xml" or tsd:ResType eq "json" or tsd:ResType eq "csv"
+      779         then do:
+      780            resp:condition = resp:STSlist:WriteResponse:NameProp.
+      781            resp:ConvertPage = tsd:CP.
+      782            resp:setContent(tsd:SomeStr,true).
+      783         end.
+      784         else do:
+      785            writeSock(resp,tsd:SomeStr).
+      786            if ErrStatus = true then undo.
+      787         end.
+      788         end.
+      789       end.
+      790       finally:
+      791           delete object hDoc no-error.
+      792           delete object hRoot no-error.
+      793       end.
+      794     end .
+      795     end method.
+      796     method private logical parseCSV( idir as char, idelim as logical ):
+      797       define variable lResult    as logical   no-undo.
+      798       define variable cFactQnty  as character no-undo.
+      799       define variable cDocQnty   as character no-undo.
+      800       define variable cPriceRubl as character no-undo.
+      801       define variable RowSum     as decimal   no-undo.
+      802       define variable iDbNum     as integer   no-undo.
+      803       define variable docType    as character no-undo.
+      804       define variable vFilename  as character no-undo.
+      805       myflagsDoc:unSetAllFlags().
+      806       iDbNum = tsd:GetDbNum().
+      807       empty temp-table TempTrnDocMT.
+      808       empty temp-table TempTrnLineMT.
+      809       empty temp-table TempMarkLineMT.
+      810       vFilename = idir + "\MT_documentsSend.txt".
+      811       if SearchFile(vFilename) eq ?
+      812       then
+      813          vFilename = idir + "\MT_documentsSend.csv".
+      814       if SearchFile(vFilename) ne ?
+      815       then do:
+      816          input from value(SearchFile(vFilename)) convert source "UTF-8".
+      817          repeat:
+      818            create TempTrnDocMT.
+      819            if idelim
+      820            then
+      821               import delimiter ";" TempTrnDocMT no-error.
+      822            else
+      823               import                               TempTrnDocMT no-error.
+      824            if error-status:error
+      825            then
+      826               delete TempTrnDocMT.
+      827          end.
+      828          input close.
+      829       end.
+      830       vFilename = idir + "\MT_lineSend.txt".
+      831       if SearchFile(vFilename) eq ?
+      832       then
+      833          vFilename = idir + "\MT_lineSend.csv".
+      834       if SearchFile(vFilename) ne ?
+      835       then do:
+      836          input from value(SearchFile(vFilename)) convert source "UTF-8".
+      837          repeat:
+      838            create TempTrnLineMT.
+      839            if idelim
+      840            then
+      841               import delimiter ";" TempTrnLineMT no-error.
+      842            else
+      843               import TempTrnLineMT no-error.
+      844            if error-status:error
+      845            then
+      846               delete TempTrnLineMT.
+      847            else do:
+      848               if TempTrnLineMT.goodsid = 0 then TempTrnLineMT.NotDict = true .
+      849               else TempTrnLineMT.NotDict = false .
+      850            end.
+      851          end.
+      852          input close.
+      853       end.
+      854       vFilename = idir + "\MT_MarkLinesSend.txt".
+      855       if SearchFile(vFilename) eq ?
+      856       then
+      857          vFilename = idir + "\MT_MarkLinesSend.csv".
+      858       if SearchFile(vFilename) ne ?
+      859       then do:
+      860          input from value(SearchFile(vFilename)) convert source "UTF-8".
+      861          repeat:
+      862            create TempMarkLineMT.
+      863            if idelim
+      864            then
+      865               import delimiter ";" TempMarkLineMT no-error.
+      866            else
+      867               import TempMarkLineMT no-error.
+      868            if error-status:error
+      869            then
+      870               delete TempMarkLineMT.
+      871          end.
+      872          input close.
+      873       end.
+      874       for each TempTrnDocMT where TempTrnDocMT.Complete_ = true:
+      875         logWrite:WriteDebugLog("Загружаем документ " + TempTrnDocMT.DocName).
+      876         empty temp-table TempTrnDoc.
+      877         empty temp-table TempDocLine.
+      878         empty temp-table TempMarkLine.
+      879         case TempTrnDocMT.DocType:
+      880           when "ExtSalesWB" then do:
+      881             docType = 'ee':U.
+      882           end.
+      883           when "IntSalesWB" then do:
+      884             docType = 'ev':U.
+      885           end.
+      886           when "ExtPurchWB" then do:
+      887             docType = 'ie':U.
+      888           end.
+      889           when "IntPurchWB" then do:
+      890             docType = 'iv':U.
+      891           end.
+      892           when "Inv" then do:
+      893             docType = 'vt':U.
+      894           end.
+      895           when "Introduce" then do:
+      896             docType = "UTD_Introduce".
+      897           end.
+      898           when "UTD" then do:
+      899             docType = "UTD_DOC".
+      900           end.
+      901           when "InvMarks" then do:
+      902             docType = "invmark".
+      903           end.
+      904           when "MarksInv" then do:
+      905             docType = "MarksInv".
+      906           end.
+      907           when "InvIntroduce" then do:
+      908             docType = "InvIntroduce".
+      909           end.
+      910         end case.
+      911         userId_ = TempTrnDocMT.UserID_.
+      912         find first ub.user-login where ub.user-login.db-num = iDbNum and ub.user-login.user-id = userId_ no-lock no-error.
+      913         create TempTrnDoc.
+      914         assign
+      915           TempTrnDoc.line-num     = 1
+      916           TempTrnDoc.doc-date     = today
+      917           TempTrnDoc.ext-doc-code = TempTrnDocMT.DocName
+      918           TempTrnDoc.ext-doc-type = docType
+      919           TempTrnDoc.cli-type     = TempTrnDocMT.ClientType
+      920           TempTrnDoc.cli-code     = integer(TempTrnDocMT.ClientID)
+      921           TempTrnDoc.obj-type     = TempTrnDocMT.ObjectType
+      922           TempTrnDoc.obj-code     = TempTrnDocMT.ObjectID
+      923           TempTrnDoc.ps           = if available (ub.user-login) then "" else " Пользователь: " + TempTrnDocMT.UserName
+      924           TempTrnDoc.Status_      = TempTrnDocMT.Status_
+      925           TempTrnDoc.Flags_       = TempTrnDocMT.Flags_
+      926           .
+      927         myflagsDoc:setFlagsToInt(TempTrnDocMT.Flags_).
+      928         define variable cFactQntyDec as decimal no-undo .
+      929         define variable cPriceRublDec as decimal no-undo .
+      930         for each TempTrnLineMT where TempTrnLineMT.docname = TempTrnDocMT.DocName:
+      931             cDocQnty   = replace (TempTrnLineMT.DocQnty, ",", ".") .
+      932             cFactQnty  = replace (TempTrnLineMT.FactQnty, ",", ".") .
+      933             cPriceRubl = replace (TempTrnLineMT.Price_, ",", ".") .
+      934             cFactQntyDec = decimal(cFactQnty) no-error.
+      935             if error-status:error then
+      936             assign
+      937             cFactQnty = "0" .
+      938             cPriceRublDec = decimal (cPriceRubl)no-error.
+      939             if error-status:error then
+      940             cPriceRubl = "0" .
+      941             RowSum    =  decimal (cFactQnty) * decimal (cPriceRubl) .
+      942           if myflagsDoc:isDocMarkOn and (docType = 'ie':U or docType = 'iv':U)
+      943           then do:
+      944             find first TempDocLine no-lock
+      945               where TempDocLine.gds-code = integer (TempTrnLineMT.goodsid)
+      946                 and TempDocLine.b-code = (TempTrnLineMT.BC) no-error.
+      947             if not available (TempDocLine)
+      948             then do:
+      949               create TempDocLine.
+      950               assign
+      951                 TempDocLine.line-num     = integer (TempTrnLineMT.pos)
+      952                 TempDocLine.gds-code     = integer (TempTrnLineMT.goodsid)
+      953                 TempDocLine.b-code       = string (TempTrnLineMT.BC)
+      954                 TempDocLine.fact-qnty    = decimal(cFactQnty)
+      955                 TempDocLine.doc-qnty     = decimal(cDocQnty)
+      956                 TempDocLine.price-rubl   = ?
+      957                 TempDocLine.RowSum       = ?
+      958                 TempDocLine.PartIDTH     = TempTrnLineMT.PartIDTH
+      959                 TempDocLine.NotDict      = TempTrnLineMT.goodsid eq 0
+      960                 .
+      961             end.
+      962             else do:
+      963               assign
+      964                 TempDocLine.fact-qnty    = TempDocLine.fact-qnty + decimal(cFactQnty)
+      965                 TempDocLine.PartIDTH     = TempDocLine.PartIDTH + chr(4) + TempTrnLineMT.PartIDTH
+      966               .
+      967             end.
+      968           end.
+      969           else do:
+      970             create TempDocLine.
+      971             assign
+      972               TempDocLine.line-num     = integer (TempTrnLineMT.pos)
+      973               TempDocLine.gds-code     = integer (TempTrnLineMT.goodsid)
+      974               TempDocLine.b-code       = string (TempTrnLineMT.BC)
+      975               TempDocLine.fact-qnty    = decimal(cFactQnty)
+      976               TempDocLine.doc-qnty     = decimal(cDocQnty)
+      977               TempDocLine.price-rubl   = decimal(cPriceRubl)
+      978               TempDocLine.RowSum       = RowSum
+      979               TempDocLine.PartIDTH = string (TempTrnLineMT.PartIDTH)
+      980               TempDocLine.NotDict      = TempTrnLineMT.goodsid eq 0
+      981               .
+      982           end.
+      983         end.
+      984         for each TempMarkLineMT
+      985         where TempMarkLineMT.DocName = TempTrnDoc.ext-doc-code
+      986             :
+      987           create TempMarkLine.
+      988           assign
+      989             TempMarkLine.DocName     =  TempMarkLineMT.DocName
+      990             TempMarkLine.PartIDTH    =  TempMarkLineMT.PartIDTH
+      991             TempMarkLine.MarkCode    =  TempMarkLineMT.MarkCode
+      992             TempMarkLine.Sts         =  TempMarkLineMT.Sts
+      993             TempMarkLine.MarkParent  =  TempMarkLineMT.MarkParent
+      994             .
+      995         end.
+      996         tsd:updatedocument(doctype, table TempTrnDoc, table TempDocLine, table TempMarkLine, userId_).
+      997         logWrite:WriteDebugLog("Загружен документ " + TempTrnDocMT.DocName).
+      998       end.
+      999       return true.
+     1000     end.
+     1001     method private logical parseXML(hRoot as handle  ):
+     1002       define variable lResult    as logical   no-undo init yes.
+     1003       define variable cFactQnty  as character no-undo.
+     1004       define variable cDocQnty   as character no-undo.
+     1005       define variable cPriceRubl as character no-undo.
+     1006       define variable cRowSum    as character no-undo.
+     1007       define variable iDbNum     as integer   no-undo.
+     1008       define variable docType    as character no-undo.
+     1009       define variable hRow        as handle    no-undo.
+     1010       mSN = ?.
+     1011       tsd:SN = ?.
+     1012       mVersion = ?.
+     1013       mobjtype = ?.
+     1014       mobjcode = ?.
+     1015       create x-noderef  hRow.
+     1016       do i = 1 to hRoot:num-children:
+     1017         hRoot:get-child(hRow,i).
+     1018         case hRow:name:
+     1019           when "header" then
+     1020             do:
+     1021               iDbNum = tsd:GetDbNum().
+     1022               case hRow:get-attribute("DocType"):
+     1023                 when "ExtSalesWB" then do:
+     1024                   docType = 'ee':U.
+     1025                 end.
+     1026                 when "IntSalesWB" then do:
+     1027                   docType = 'ev':U.
+     1028                 end.
+     1029                 when "ExtPurchWB" then do:
+     1030                   docType = 'ie':U.
+     1031                 end.
+     1032                 when "IntPurchWB" then do:
+     1033                   docType = 'iv':U.
+     1034                 end.
+     1035                 when "Inv" then do:
+     1036                   docType = 'vt':U.
+     1037                 end.
+     1038               end case.
+     1039               create TempTrnDoc.
+     1040               assign
+     1041                 TempTrnDoc.line-num     = 1
+     1042                 TempTrnDoc.doc-date     = today
+     1043                 TempTrnDoc.ext-doc-code = hRow:get-attribute("DocName")
+     1044                 TempTrnDoc.ext-doc-type = docType
+     1045                 TempTrnDoc.cli-type     = hRow:get-attribute("ClientType")
+     1046                 TempTrnDoc.cli-code     = integer(hRow:get-attribute("ClientID"))
+     1047                 TempTrnDoc.obj-type     = hRow:get-attribute("ObjectType")
+     1048                 TempTrnDoc.obj-code     = integer (hRow:get-attribute("ObjectID"))
+     1049                 TempTrnDoc.ps           = if available (ub.user-login) then "" else " Пользователь: " + hRow:get-attribute("UserName")
+     1050                 TempTrnDoc.Status_      = hRow:get-attribute("Status")
+     1051                 .
+     1052               find first ub.user-login where ub.user-login.db-num = iDbNum and ub.user-login.user-id = userId_ no-lock no-error.
+     1053               userId_ = hRow:get-attribute("UserID").
+     1054             end.
+     1055           when "line" then
+     1056             do:
+     1057               assign
+     1058                 cDocQnty   = replace (hRow:get-attribute("DocQnty"), ",", ".")
+     1059                 cFactQnty  = replace (hRow:get-attribute("FactQnty"), ",", ".")
+     1060                 cPriceRubl = replace (hRow:get-attribute("Price"), ",", ".")
+     1061                 cRowSum    = replace (hRow:get-attribute("RowSum"), ",", ".")
+     1062                 .
+     1063               if (docType = 'ie':U or docType = 'iv':U)
+     1064               and not TempTrnDoc.Status_ = "НОВ"
+     1065               then do:
+     1066                 find first TempDocLine no-lock where TempDocLine.gds-code = integer (hRow:get-attribute("GoodsID")) and TempDocLine.b-code = (hRow:get-attribute("BC")) no-error.
+     1067                 if not available (TempDocLine)
+     1068                 then do:
+     1069                   create TempDocLine.
+     1070                   assign
+     1071                     TempDocLine.line-num     = integer (hRow:get-attribute("Pos"))
+     1072                     TempDocLine.gds-code     = integer (hRow:get-attribute("GoodsID"))
+     1073                     TempDocLine.b-code       = string (hRow:get-attribute("BC"))
+     1074                     TempDocLine.fact-qnty    = decimal(cFactQnty)
+     1075                     TempDocLine.doc-qnty     = decimal(cDocQnty)
+     1076                     TempDocLine.price-rubl   = ?
+     1077                     TempDocLine.RowSum       = ?
+     1078                     .
+     1079                 end.
+     1080                 else do:
+     1081                   assign
+     1082                     TempDocLine.fact-qnty    = TempDocLine.fact-qnty + decimal(cFactQnty)
+     1083                   .
+     1084                  end.
+     1085               end.
+     1086               else do:
+     1087                 create TempDocLine.
+     1088                 assign
+     1089                   TempDocLine.line-num     = integer (hRow:get-attribute("Pos"))
+     1090                   TempDocLine.gds-code     = integer (hRow:get-attribute("GoodsID"))
+     1091                   TempDocLine.b-code       = string (hRow:get-attribute("BC"))
+     1092                   TempDocLine.fact-qnty    = decimal(cFactQnty)
+     1093                   TempDocLine.doc-qnty     = decimal(cDocQnty)
+     1094                   TempDocLine.price-rubl   = decimal(cPriceRubl)
+     1095                   TempDocLine.RowSum       = decimal(cRowSum)
+     1096                   TempDocLine.PartIDTH = string (hRow:get-attribute("PartIDTH"))
+     1097                   .
+     1098               end.
+     1099             end.
+     1100           when "tiketGood" then
+     1101             do:
+     1102                integer (hRow:get-attribute("GoodsID")) no-error.
+     1103                if error-status:error
+     1104                then do:
+     1105                   TsdMes = tsdMes + "," + substitute ("Код товара '&1' Должен быть числом",hRow:get-attribute("GoodsID")) no-error.
+     1106                   lResult = false.
+     1107                end.
+     1108                else do:
+     1109                   define variable vmes as character no-undo.
+     1110                   vmes = tsd:addPrintBc(integer (hRow:get-attribute("GoodsID")), decimal(hRow:get-attribute("quantity"))).
+     1111                   if vmes ne ? and vmes ne ""
+     1112                   then do:
+     1113                      TsdMes = tsdMes + "," + vmes no-error.
+     1114                      lResult = false.
+     1115                   end.
+     1116                end.
+     1117           end.
+     1118           when "MarkLines" then
+     1119             do:
+     1120               create TempMarkLine.
+     1121               assign
+     1122                 TempMarkLine.DocName     = hRow:get-attribute("DocName")
+     1123                 TempMarkLine.PartIDTH    = hRow:get-attribute("PartIDTH")
+     1124                 TempMarkLine.MarkCode    = hRow:get-attribute("MarkCode")
+     1125                 TempMarkLine.Sts         = hRow:get-attribute("Sts")
+     1126                 .
+     1127             end.
+     1128            when "device" then
+     1129             do:
+     1130               mType    = hRow:get-attribute("type").
+     1131               mVersion = hRow:get-attribute("version").
+     1132             end.
+     1133           when "OBJ" then
+     1134             do:
+     1135               mObjType = hRow:get-attribute("obj_type").
+     1136               mObjCode = hRow:get-attribute("obj_code").
+     1137               if tsd:ObjType eq ? or tsd:ObjType eq ""
+     1138               then assign
+     1139                  tsd:ObjCode = int(mObjCode)
+     1140                  tsd:ObjType = mObjType
+     1141               no-error.
+     1142             end.
+     1143         end case.
+     1144       end.
+     1145       return lResult.
+     1146       finally:
+     1147              delete object  hRow no-error.
+     1148       end.
+     1149     end method.
+     1150     method private logical writeSockError (HndlSocket as handle, textMes as longchar):
+     1151       define variable glog     as logical  no-undo.
+     1152       define variable v-cont-length as integer no-undo.
+     1153       define variable VOK as longchar no-undo.
+     1154       define variable VrespOK as memptr no-undo.
+     1155       VOK = substitute (HTTPError, textMes).
+     1156       copy-lob
+     1157         from object VOK
+     1158         to object VrespOK
+     1159         convert target codepage "UTF-8".
+     1160       .
+     1161       if not hndlSocket:connected()
+     1162       then do:
+     1163          LogWrite:WriteFileToLog("Клиент отключился.").
+     1164          return false.
+     1165       end.
+     1166       logWrite:WriteDebugLog("Отправляем ответ:").
+     1167       logWrite:WriteDebugLog(VOK).
+     1168       glog = hndlsocket:write(VrespOK,1,get-size(VrespOK)).
+     1169       if    not glog
+     1170          or hndlsocket:bytes-written ne get-size(VrespOK)
+     1171       then do:
+     1172          set-size(VrespOK) = 0.
+     1173          logWrite:WriteDebugLog("Произошла ошибка при отправке.").
+     1174          LogWrite:LogStr = LogWrite:LogStr + " " + "Ошибка при отправке сообщения удаленному клиенту.".
+     1175          return false.
+     1176       end.
+     1177       set-size(VrespOK) = 0.
+     1178       logWrite:WriteDebugLog("Ответ отправлен.").
+     1179       return true.
+     1180     end method.
+     1181     method private logical writeSock (resp as class IResponse, arg as longchar):
+     1182       resp:setContent(arg).
+     1183       resp:Content-Type= "text/csv".
+     1184       resp:condition = resp:STSlist:WriteResponse:NameProp.
+     1185     end method.
+     1186           destructor public TSDCommand ( ):
+     1187         delete object tsd no-error.
+     1188         if mEmptyConstr
+     1189         then
+     1190            delete object filesend no-error.
+     1191      end destructor.
+     1192      method private character  crDir():
+     1193         define variable vdir as character no-undo.
+     1194         vdir = crDir(substitute("&1_&2" , "tsd",iso-date (today))).
+     1195         return crDir( substitute("&1\&2_&3_&4" , vdir,myCompUser, string(mypid), string(random(1,9999999)))).
+     1196      end.
+     1197      method private character  crDir(idir as char):
+     1198         define variable vi as integer no-undo.
+     1199            block-cr:
+     1200         do vi = 1 to 10:
+     1201            if objExists( idir,"D") ne ?
+     1202            then
+     1203               next block-cr.
+     1204            os-create-dir VALUE(idir).
+     1205            idir = objExists( idir,"D").
+     1206            if idir ne ?
+     1207            then
+     1208               leave block-cr.
+     1209         end.
+     1210         return idir.
+     1211      end.
+     1212      define stream sReadDir.
+     1213      define variable mDateEmpty as date no-undo.
+     1214      method public logical  DelOldDir  ():
+     1215         if today - 1 > mDateEmpty
+     1216         then
+     1217            DelDontWorkProc  ().
+     1218      end.
+     1219      method public logical  DelDontWorkProc  ():
+     1220         mDateEmpty = today.
+     1221         define variable vPureName as character no-undo.
+     1222         define variable vFileType as character no-undo.
+     1223         define variable vFullPath as character no-undo.
+     1224         define variable vFile     as character no-undo.
+     1225         define variable vPid      as integer no-undo.
+     1226         input STREAM sReadDir FROM os-dir(".").
+     1227         repeat:
+     1228            import stream sReadDir vPureName vFullPath vFileType.
+     1229            if     vFileType =  "d"
+     1230               and vPureName begins  "tsd_"
+     1231               and vPureName < substitute("&1_&2" , "tsd",iso-date (today))
+     1232            then do:
+     1233               os-delete value(vFullPath) recursive.
+     1234            end.
+     1235         end.
+     1236         input STREAM sReadDir close.
+     1237      end.
+     1238   method public character objExists
+     1239   (input  ifolder as character,
+     1240    input  iType   as character  ):
+     1241       define variable vFileType as character no-undo init "D,F".
+     1242       define variable vi        as integer no-undo.
+     1243       define variable vtype as character no-undo.
+     1244       if iType ne ?
+     1245       then
+     1246          vFileType = iType.
+     1247       do vi = 1 to num-entries(vFileType):
+     1248          file-information:file-name = ".\" + right-trim(replace(ifolder,"/","\"),"\").
+     1249          vtype = file-information:file-type.
+     1250          if entry(num-entries(file-information:file-name, "\"), file-information:file-name, "\")
+     1251             = entry(num-entries(file-information:full-pathname, "\"), file-information:full-pathname ,"\") and
+     1252             index(vtype , entry(vi,vFileType )) > 0
+     1253          then return file-information:full-pathname .
+     1254          file-information:file-name = right-trim(replace(ifolder,"/","\"),"\").
+     1255          vtype = file-information:file-type.
+     1256          if file-information:file-name <> "" and
+     1257             entry(num-entries(file-information:file-name, "\"), file-information:file-name, "\")
+     1258             = entry(num-entries(file-information:full-pathname, "\"), file-information:full-pathname ,"\") and
+     1259             index( vtype, entry(vi,vFileType )) > 0
+     1260          then return file-information:full-pathname .
+     1261       end.
+     1262       return ? .
+     1263   end.
+     1264   method public character SearchFile
+     1265   (input  ifile as character):
+     1266      return objExists(ifile,?).
+     1267   end.
+     1268   method public character SearchPFile
+     1269   (input inFile as char):
+     1270        define variable oFile       as character no-undo.
+     1271        define variable vFileSearch as character no-undo.
+     1272        define variable vNumEntry   as integer no-undo.
+     1273        if inFile = "" then return ?.
+     1274        vNumEntry = num-entries(inFile,".").
+     1275        vFileSearch = inFile.
+     1276        if    vNumEntry > 0
+     1277           and (   entry(vNumEntry,inFile,".") eq "p"
+     1278                or entry(vNumEntry,inFile,".") eq "w")
+     1279        then do:
+     1280           entry(vNumEntry,vFileSearch, ".") = "r".
+     1281           oFile = search(vFileSearch ).
+     1282           if oFile eq ?
+     1283           then
+     1284              oFile = search(inFile).
+     1285        end.
+     1286        else
+     1287           oFile = search(vFileSearch).
+     1288        return oFile.
+     1289     end.
+     1290   end class.
